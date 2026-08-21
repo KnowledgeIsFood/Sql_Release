@@ -99,6 +99,8 @@ app.whenReady().then(() => {
             remark?: string
             recordedAt?: string
             content?: string
+            share?: 'current' | 'all' | 'selected'
+            shareDistrictIds?: string[]
           }
         )
       case 'updateScript':
@@ -109,6 +111,8 @@ app.whenReady().then(() => {
             kind: 'incremental' | 'init'
             remark?: string
             recordedAt?: string
+            share?: 'current' | 'all' | 'selected'
+            shareDistrictIds?: string[]
           }
         )
       case 'deleteScript':

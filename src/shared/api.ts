@@ -4,7 +4,8 @@ import type {
   Release,
   ReleaseParams,
   Script,
-  ScriptKind
+  ScriptKind,
+  ScriptShare
 } from './types'
 
 export interface DesktopApi {
@@ -37,6 +38,8 @@ export interface DesktopApi {
     remark?: string
     recordedAt?: string
     content?: string
+    share?: ScriptShare
+    shareDistrictIds?: string[]
   }) => Promise<Script>
   updateScript: (payload: {
     id: string
@@ -44,6 +47,8 @@ export interface DesktopApi {
     kind: ScriptKind
     remark?: string
     recordedAt?: string
+    share?: ScriptShare
+    shareDistrictIds?: string[]
   }) => Promise<Script>
   deleteScript: (id: string) => Promise<unknown>
   getScriptContent: (id: string) => Promise<string>

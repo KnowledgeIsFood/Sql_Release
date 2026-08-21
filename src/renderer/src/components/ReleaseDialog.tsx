@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { AppState, ReleaseMode, ReleaseParams, ReleasePreview } from '@shared/types'
-import { MODE_LABEL, selectScripts } from '@shared/release'
+import { MODE_LABEL, buildDistrictReleaseIndex, previewSql, selectScripts, shareLabel } from '@shared/release'
 import { daysAgoDate, errorMessage, formatShort, fromDateTimeInput, toDateTimeInput, todayDate } from '../lib/time'
 import { LockIcon, Modal } from './ui'
 
@@ -36,6 +36,7 @@ export function ReleaseDialog({
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [preview, setPreview] = useState<ReleasePreview | null>(null)
   const [busy, setBusy] = useState(false)
+  const [contents, setContents] = useState<Record<string, string>>({})
 
   const candidates = useMemo(
     () =>
@@ -101,7 +102,46 @@ export function ReleaseDialog({
   }, [open, params])
 
   const users = useMemo(() => new Map(state.users.map((item) => [item.id, item])), [state.users])
-  const districts = useMemo(() => new Map(state.districts.map((item) => [item.id, item])), [state.districts])
+  const systemDistricts = useMemo(
+    () => state.districts.filter((item) => item.systemId === systemId),
+    [state.districts, systemId]
+  )
+  const districtIndex = useMemo(
+    () =>
+      buildDistrictReleaseIndex(
+        state.releases.filter((item) => item.systemId === systemId),
+        state.users,
+        state.districts
+      ),
+    [state.releases, state.users, state.districts, systemId]
+  )
+
+  useEffect(() => {
+    if (!open) return
+    const ids = candidates.map((item) => item.id)
+    if (!ids.length) {
+      setContents({})
+      return
+    }
+    let cancelled = false
+    Promise.all(
+      ids.map(async (id) => {
+        try {
+          return [id, await window.api.getScriptContent(id)] as const
+        } catch {
+          return [id, ''] as const
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return
+      const next: Record<string, string> = {}
+      for (const [id, text] of pairs) next[id] = text
+      setContents(next)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, candidateKey])
 
   function toggle(id: string) {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
@@ -132,9 +172,9 @@ export function ReleaseDialog({
     <Modal
       open={open}
       onClose={onClose}
-      wide
+      xl
       title="上线发包"
-      subtitle="先按范围筛出脚本，再勾选本次要导出的条目。不会连接数据库。"
+      subtitle="先按范围筛出脚本，再勾选本次要导出的条目。列表展示 SQL 摘要和各区县是否已上线。"
     >
       <div className="grid grid-cols-2 gap-4">
         <label className="col-span-2">
@@ -203,37 +243,75 @@ export function ReleaseDialog({
               </button>
             </div>
           </div>
-          <div className="max-h-52 overflow-auto rounded-xl border border-line bg-white">
-            {candidates.map((item) => {
-              const user = users.get(item.userId)
-              const district = districts.get(item.districtId)
-              const checked = selectedIds.includes(item.id)
-              return (
-                <label
-                  key={item.id}
-                  className="flex cursor-pointer items-start gap-2.5 border-b border-line/70 px-3 py-2 last:border-b-0 hover:bg-[#fffdf6]"
-                >
-                  <input
-                    type="checkbox"
-                    className="mt-1 accent-[#3d5c51]"
-                    checked={checked}
-                    onChange={() => toggle(item.id)}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      {item.archived ? <LockIcon className="h-3 w-3" /> : null}
-                      <div className="truncate text-[13px]">{item.title}</div>
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-mute">
-                      {district?.name || '区县'} · {user?.name || '用户'} · {item.kind === 'init' ? '初始化' : '增量'} · {formatShort(item.recordedAt)}
-                    </div>
-                  </div>
-                </label>
-              )
-            })}
-            {candidates.length === 0 ? (
-              <div className="px-3 py-6 text-center text-[12px] text-mute">当前条件下没有可选择的脚本</div>
-            ) : null}
+          <div className="max-h-64 overflow-auto rounded-xl border border-line bg-white">
+            <table className="ledger">
+              <thead>
+                <tr>
+                  <th className="w-[40px]"></th>
+                  <th className="w-[88px]">日期</th>
+                  <th className="w-[160px]">标题</th>
+                  <th>SQL 摘要</th>
+                  <th className="w-[110px]">用户 / 库</th>
+                  {systemDistricts.map((item) => (
+                    <th key={item.id} className="cell-dist">
+                      {item.name}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {candidates.map((item) => {
+                  const user = users.get(item.userId)
+                  const checked = selectedIds.includes(item.id)
+                  const released = districtIndex.get(item.id) ?? new Set<string>()
+                  const sql = contents[item.id]
+                  return (
+                    <tr key={item.id} className={checked ? 'is-open' : ''} onClick={() => toggle(item.id)}>
+                      <td className="text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          className="accent-[#3d5c51]"
+                          checked={checked}
+                          onChange={() => toggle(item.id)}
+                        />
+                      </td>
+                      <td>{formatShort(item.recordedAt)}</td>
+                      <td>
+                        <div className="flex items-center gap-1">
+                          {item.archived ? <LockIcon className="h-3 w-3" /> : null}
+                          <span className="font-medium">{item.title}</span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-mute">
+                          {item.kind === 'init' ? '初始化' : '增量'} · {shareLabel(item, systemDistricts)}
+                        </div>
+                      </td>
+                      <td>
+                        <pre className="ledger-sql">{sql === undefined ? '读取中…' : previewSql(sql, 4)}</pre>
+                      </td>
+                      <td>
+                        <div>{user?.name || '-'}</div>
+                        <div className="font-mono text-[11px] text-mute">{user?.dbName}</div>
+                      </td>
+                      {systemDistricts.map((district) => {
+                        const on = released.has(district.id)
+                        return (
+                          <td key={district.id} className={`cell-dist ${on ? 'cell-on' : 'cell-off'}`}>
+                            {on ? '已上线' : ''}
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  )
+                })}
+                {candidates.length === 0 ? (
+                  <tr>
+                    <td colSpan={5 + systemDistricts.length} className="py-8 text-center text-mute">
+                      当前条件下没有可选择的脚本
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
           </div>
         </div>
         <label className="col-span-2">

@@ -7,7 +7,8 @@ import type {
   ReleaseMode,
   ReleaseParams,
   Script,
-  ScriptKind
+  ScriptKind,
+  ScriptShare
 } from './types'
 
 export const MODE_LABEL: Record<ReleaseMode, string> = {
@@ -36,7 +37,7 @@ export function selectScripts(
 ): Script[] {
   let list = state.scripts.filter((s) => s.systemId === params.systemId)
   if (params.districtId) {
-    list = list.filter((s) => s.districtId === params.districtId)
+    list = list.filter((s) => scriptAppliesToDistrict(s, params.districtId as string))
   }
 
   if (params.mode === 'init') {
@@ -101,39 +102,96 @@ export function formatStamp(iso: string, pattern: 'date' | 'file' | 'folder' | '
   return `${y}-${m}-${day} ${hh}:${mm}`
 }
 
+export function scriptShare(script: Script): ScriptShare {
+  return script.share || 'current'
+}
+
+export function scriptAppliesToDistrict(script: Script, districtId: string): boolean {
+  const share = scriptShare(script)
+  if (share === 'all') return true
+  if (share === 'selected') return (script.shareDistrictIds ?? []).includes(districtId)
+  return script.districtId === districtId
+}
+
+export function targetDistrictIds(script: Script, districts: District[]): string[] {
+  const inSystem = districts.filter((item) => item.systemId === script.systemId)
+  const share = scriptShare(script)
+  if (share === 'all') return inSystem.map((item) => item.id)
+  if (share === 'selected') {
+    const allow = new Set(script.shareDistrictIds ?? [])
+    const ids = inSystem.filter((item) => allow.has(item.id)).map((item) => item.id)
+    return ids.length ? ids : [script.districtId]
+  }
+  return [script.districtId]
+}
+
+export function resolveUserForDistrict(script: Script, districtId: string, users: DbUser[]): DbUser | undefined {
+  const origin = users.find((item) => item.id === script.userId)
+  const inDistrict = users.filter((item) => item.districtId === districtId && item.systemId === script.systemId)
+  if (origin?.districtId === districtId) return origin
+  if (!origin) return inDistrict[0]
+  return inDistrict.find((item) => item.name === origin.name) || inDistrict.find((item) => item.dbName === origin.dbName)
+}
+
+export function shareLabel(script: Script, districts: District[]): string {
+  const share = scriptShare(script)
+  if (share === 'all') return '全部区县'
+  if (share === 'selected') {
+    const names = (script.shareDistrictIds ?? [])
+      .map((id) => districts.find((item) => item.id === id)?.name)
+      .filter(Boolean)
+    return names.length ? names.join('、') : '指定区县'
+  }
+  return districts.find((item) => item.id === script.districtId)?.name || '当前区县'
+}
+
+export function previewSql(text: string, lines = 4): string {
+  const normalized = text.replace(/\r\n/g, '\n').trim()
+  if (!normalized) return '（空脚本）'
+  const parts = normalized.split('\n')
+  return parts.slice(0, lines).join('\n') + (parts.length > lines ? '\n…' : '')
+}
+
 export function buildReleaseFiles(
   scripts: Script[],
   users: DbUser[],
   districts: District[],
-  releasedAt: string
+  releasedAt: string,
+  scopeDistrictId?: string | null
 ): ReleaseFile[] {
-  const userMap = new Map(users.map((u) => [u.id, u]))
-  const districtMap = new Map(districts.map((d) => [d.id, d]))
   const grouped = new Map<string, Script[]>()
 
   for (const script of scripts) {
-    const list = grouped.get(script.userId) ?? []
-    list.push(script)
-    grouped.set(script.userId, list)
+    let targets = targetDistrictIds(script, districts)
+    if (scopeDistrictId) targets = targets.filter((id) => id === scopeDistrictId)
+    for (const districtId of targets) {
+      const user = resolveUserForDistrict(script, districtId, users)
+      if (!user) continue
+      const list = grouped.get(user.id) ?? []
+      if (!list.some((item) => item.id === script.id)) list.push(script)
+      grouped.set(user.id, list)
+    }
   }
 
   const date = formatStamp(releasedAt, 'file')
   const usedNames = new Set<string>()
   const files: ReleaseFile[] = []
+  const districtMap = new Map(districts.map((item) => [item.id, item]))
 
   for (const [userId, list] of grouped) {
-    const user = userMap.get(userId)
+    const user = users.find((item) => item.id === userId)
     if (!user) continue
     const district = districtMap.get(user.districtId)
     const fileName = uniqueSqlFileName(`${safeFileName(user.dbName)}_${date}`, usedNames)
     files.push({
       userId,
       userName: user.name,
+      districtId: user.districtId,
       districtName: district?.name ?? '',
       dbName: user.dbName,
       fileName,
-      scriptIds: list.map((s) => s.id),
-      scriptTitles: list.map((s) => s.title)
+      scriptIds: list.map((item) => item.id),
+      scriptTitles: list.map((item) => item.title)
     })
   }
 
@@ -141,6 +199,25 @@ export function buildReleaseFiles(
     (a, b) =>
       a.districtName.localeCompare(b.districtName, 'zh') || a.userName.localeCompare(b.userName, 'zh')
   )
+}
+
+export function collectShareWarnings(
+  scripts: Script[],
+  users: DbUser[],
+  districts: District[],
+  scopeDistrictId?: string | null
+): string[] {
+  const warnings: string[] = []
+  for (const script of scripts) {
+    let targets = targetDistrictIds(script, districts)
+    if (scopeDistrictId) targets = targets.filter((id) => id === scopeDistrictId)
+    for (const districtId of targets) {
+      if (resolveUserForDistrict(script, districtId, users)) continue
+      const district = districts.find((item) => item.id === districtId)
+      warnings.push(`「${script.title}」在${district?.name || '区县'}没有同名用户，已跳过`)
+    }
+  }
+  return [...new Set(warnings)]
 }
 
 export function buildMergedSql(options: {
@@ -211,6 +288,28 @@ export function buildScriptReleaseIndex(releases: Release[]): Map<string, Script
           releasedAt: release.releasedAt
         })
         map.set(id, list)
+      }
+    }
+  }
+  return map
+}
+
+export function buildDistrictReleaseIndex(
+  releases: Release[],
+  users: DbUser[],
+  districts: District[]
+): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>()
+  const userMap = new Map(users.map((item) => [item.id, item]))
+  const nameToId = new Map(districts.map((item) => [item.name, item.id]))
+  for (const release of releases) {
+    for (const file of release.files) {
+      const districtId = file.districtId || userMap.get(file.userId)?.districtId || nameToId.get(file.districtName)
+      if (!districtId) continue
+      for (const scriptId of file.scriptIds) {
+        const set = map.get(scriptId) ?? new Set<string>()
+        set.add(districtId)
+        map.set(scriptId, set)
       }
     }
   }

@@ -6,7 +6,8 @@ export function Modal({
   subtitle,
   children,
   onClose,
-  wide
+  wide,
+  xl
 }: {
   open: boolean
   title: string
@@ -14,13 +15,16 @@ export function Modal({
   children: ReactNode
   onClose: () => void
   wide?: boolean
+  xl?: boolean
 }) {
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
       <button className="absolute inset-0 bg-[#1c1b18]/35" onClick={onClose} aria-label="关闭" />
       <div
-        className={`relative max-h-[88vh] overflow-auto rounded-2xl bg-sheet p-6 shadow-card ${wide ? 'w-[780px]' : 'w-[440px]'}`}
+        className={`relative max-h-[88vh] overflow-auto rounded-2xl bg-sheet p-6 shadow-card ${
+          xl ? 'w-[980px]' : wide ? 'w-[780px]' : 'w-[440px]'
+        }`}
       >
         <div className="mb-5">
           <h2 className="font-serif text-[22px] leading-none">{title}</h2>

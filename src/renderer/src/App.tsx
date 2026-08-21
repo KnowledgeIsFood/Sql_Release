@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AppConfig, AppState, Script, ScriptKind } from '@shared/types'
+import type { AppConfig, AppState, District, Script, ScriptKind, ScriptShare } from '@shared/types'
 import { ContextItem, ContextMenu } from './components/ContextMenu'
 import { HistoryDrawer } from './components/HistoryDrawer'
 import { ReleaseDialog } from './components/ReleaseDialog'
@@ -7,7 +7,13 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { SqlEditor } from './components/SqlEditor'
 import { Empty, LockIcon, Modal, Segmented, Toast } from './components/ui'
 import { errorMessage, formatShort, fromDateTimeInput, toDateTimeInput } from './lib/time'
-import { buildScriptReleaseIndex } from '@shared/release'
+import {
+  buildScriptReleaseIndex,
+  resolveUserForDistrict,
+  scriptAppliesToDistrict,
+  scriptShare,
+  shareLabel
+} from '@shared/release'
 
 const EMPTY: AppState = { systems: [], districts: [], users: [], scripts: [], releases: [] }
 
@@ -80,11 +86,16 @@ export default function App() {
   const scripts = useMemo(() => {
     return state.scripts
       .filter((s) => s.systemId === systemId)
-      .filter((s) => !districtId || s.districtId === districtId)
-      .filter((s) => !userId || s.userId === userId)
+      .filter((s) => !districtId || scriptAppliesToDistrict(s, districtId))
+      .filter((s) => {
+        if (!userId) return true
+        if (s.userId === userId) return true
+        if (!districtId) return false
+        return resolveUserForDistrict(s, districtId, state.users)?.id === userId
+      })
       .filter((s) => !query || s.title.toLowerCase().includes(query.toLowerCase()))
       .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
-  }, [state.scripts, systemId, districtId, userId, query])
+  }, [state.scripts, state.users, systemId, districtId, userId, query])
 
   const releasedIndex = useMemo(
     () => buildScriptReleaseIndex(state.releases.filter((item) => !systemId || item.systemId === systemId)),
@@ -349,6 +360,7 @@ export default function App() {
                             className={`shrink-0 text-[10px] ${item.kind === 'init' ? 'text-clay' : 'text-accent'}`}
                           >
                             {item.kind === 'init' ? '初始化' : '增量'}
+                            {scriptShare(item) !== 'current' ? ' · 共用' : ''}
                           </span>
                         </div>
                         <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
@@ -384,6 +396,7 @@ export default function App() {
                 </div>
                 <Editor
                   script={script}
+                  districts={districts}
                   onToast={showToast}
                   onRefresh={refresh}
                   onDeleted={() => {
@@ -571,11 +584,13 @@ function dialogTitle(dialog: Dialog) {
 
 function Editor({
   script,
+  districts,
   onToast,
   onRefresh,
   onDeleted
 }: {
   script: Script | null
+  districts: District[]
   onToast: (msg: string) => void
   onRefresh: () => void
   onDeleted: () => void
@@ -585,10 +600,20 @@ function Editor({
   const [remark, setRemark] = useState('')
   const [recordedAt, setRecordedAt] = useState('')
   const [content, setContent] = useState('')
+  const [share, setShare] = useState<ScriptShare>('current')
+  const [shareDistrictIds, setShareDistrictIds] = useState<string[]>([])
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'dirty'>('saved')
   const timer = useRef<number | null>(null)
   const loaded = useRef<string | null>(null)
-  const draft = useRef({ title: '', kind: 'incremental' as ScriptKind, remark: '', recordedAt: '', content: '' })
+  const draft = useRef({
+    title: '',
+    kind: 'incremental' as ScriptKind,
+    remark: '',
+    recordedAt: '',
+    content: '',
+    share: 'current' as ScriptShare,
+    shareDistrictIds: [] as string[]
+  })
   const [ready, setReady] = useState(false)
 
   useEffect(() => {
@@ -604,13 +629,17 @@ function Editor({
       kind: script.kind,
       remark: script.remark,
       recordedAt: toDateTimeInput(script.recordedAt),
-      content: ''
+      content: '',
+      share: scriptShare(script),
+      shareDistrictIds: script.shareDistrictIds ?? []
     }
     draft.current = next
     setTitle(next.title)
     setKind(next.kind)
     setRemark(next.remark)
     setRecordedAt(next.recordedAt)
+    setShare(next.share)
+    setShareDistrictIds(next.shareDistrictIds)
     setContent('')
     setSaveState('saved')
     window.api.getScriptContent(script.id).then((text) => {
@@ -636,7 +665,9 @@ function Editor({
           title: snapshot.title,
           kind: snapshot.kind,
           remark: snapshot.remark,
-          recordedAt: fromDateTimeInput(snapshot.recordedAt)
+          recordedAt: fromDateTimeInput(snapshot.recordedAt),
+          share: snapshot.share,
+          shareDistrictIds: snapshot.shareDistrictIds
         })
         await window.api.saveScriptContent({ id, content: snapshot.content })
         if (loaded.current === id) setSaveState('saved')
@@ -723,6 +754,52 @@ function Editor({
             schedule({ remark: e.target.value })
           }}
         />
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
+        <span className="text-[12px] text-mute">适用范围</span>
+        <Segmented
+          value={share}
+          disabled={!ready || locked}
+          onChange={(value) => {
+            setShare(value)
+            schedule({ share: value })
+          }}
+          options={[
+            { value: 'current', label: '仅当前区县' },
+            { value: 'all', label: '全部区县' },
+            { value: 'selected', label: '指定区县' }
+          ]}
+        />
+        {share === 'selected' ? (
+          <div className="flex flex-wrap gap-1.5">
+            {districts.map((item) => {
+              const checked = shareDistrictIds.includes(item.id)
+              return (
+                <label
+                  key={item.id}
+                  className={`pill cursor-pointer ${checked ? 'bg-accent text-white' : 'bg-black/[0.04] text-ink'}`}
+                >
+                  <input
+                    type="checkbox"
+                    className="sr-only"
+                    disabled={!ready || locked}
+                    checked={checked}
+                    onChange={() => {
+                      const next = checked
+                        ? shareDistrictIds.filter((id) => id !== item.id)
+                        : [...shareDistrictIds, item.id]
+                      setShareDistrictIds(next)
+                      schedule({ shareDistrictIds: next })
+                    }}
+                  />
+                  {item.name}
+                </label>
+              )
+            })}
+          </div>
+        ) : (
+          <span className="text-[12px] text-mute">{shareLabel({ ...script, share, shareDistrictIds }, districts)}</span>
+        )}
       </div>
       <SqlEditor
         value={content}

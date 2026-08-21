@@ -1,11 +1,18 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import type { AppState, Release } from '@shared/types'
-import { MODE_LABEL, buildScriptReleaseIndex, formatStamp } from '@shared/release'
+import {
+  MODE_LABEL,
+  buildDistrictReleaseIndex,
+  formatStamp,
+  previewSql,
+  scriptAppliesToDistrict,
+  shareLabel
+} from '@shared/release'
 import { sqlClass, tokenizeSql } from '../lib/sqlHighlight'
 import { formatSlashDate } from '../lib/time'
 import { Segmented } from './ui'
 
-type Filter = 'all' | 'pending' | 'released'
+type StatusFilter = 'all' | 'pending' | 'released'
 
 interface LedgerRow {
   key: string
@@ -13,12 +20,12 @@ interface LedgerRow {
   title: string
   recordedAt: string
   kind: string
-  districtName: string
   userName: string
   dbName: string
-  fileName: string
-  released: boolean
+  shareText: string
   missing: boolean
+  inSelected: boolean
+  releasedDistrictIds: Set<string>
 }
 
 export function HistoryDrawer({
@@ -38,15 +45,23 @@ export function HistoryDrawer({
 }) {
   const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [filter, setFilter] = useState<Filter>('all')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [districtFilter, setDistrictFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [contents, setContents] = useState<Record<string, string>>({})
 
+  const systemDistricts = useMemo(
+    () => state.districts.filter((item) => !systemId || item.systemId === systemId),
+    [state.districts, systemId]
+  )
   const releases = useMemo(
     () => state.releases.filter((item) => !systemId || item.systemId === systemId),
     [state.releases, systemId]
   )
-  const index = useMemo(() => buildScriptReleaseIndex(releases), [releases])
+  const districtIndex = useMemo(
+    () => buildDistrictReleaseIndex(releases, state.users, state.districts),
+    [releases, state.users, state.districts]
+  )
   const selected = releases.find((item) => item.id === selectedReleaseId) ?? null
 
   useEffect(() => {
@@ -55,96 +70,84 @@ export function HistoryDrawer({
     setSelectedReleaseId(releases[0]?.id ?? null)
   }, [open, releases, selectedReleaseId])
 
+  useEffect(() => {
+    if (districtFilter !== 'all' && !systemDistricts.some((item) => item.id === districtFilter)) {
+      setDistrictFilter('all')
+    }
+  }, [systemDistricts, districtFilter])
+
   const allRows = useMemo(() => {
     const users = new Map(state.users.map((item) => [item.id, item]))
-    const districts = new Map(state.districts.map((item) => [item.id, item]))
+    const selectedIds = new Set(selected?.files.flatMap((file) => file.scriptIds) ?? [])
     const list: LedgerRow[] = []
 
+    for (const script of state.scripts) {
+      if (systemId && script.systemId !== systemId) continue
+      if (districtFilter !== 'all' && !scriptAppliesToDistrict(script, districtFilter)) continue
+      const user = users.get(script.userId)
+      list.push({
+        key: script.id,
+        scriptId: script.id,
+        title: script.title,
+        recordedAt: script.recordedAt,
+        kind: script.kind === 'init' ? '初始化' : '增量',
+        userName: user?.name ?? '',
+        dbName: user?.dbName ?? '',
+        shareText: shareLabel(script, systemDistricts),
+        missing: false,
+        inSelected: selectedIds.has(script.id),
+        releasedDistrictIds: districtIndex.get(script.id) ?? new Set()
+      })
+    }
+
     if (selected) {
-      for (const file of selected.files) {
+      selected.files.forEach((file) => {
         file.scriptIds.forEach((scriptId, i) => {
-          const script = state.scripts.find((item) => item.id === scriptId)
-          const user = script ? users.get(script.userId) : undefined
-          const district = script ? districts.get(script.districtId) : undefined
+          if (list.some((row) => row.scriptId === scriptId)) return
+          if (state.scripts.some((item) => item.id === scriptId)) return
           list.push({
-            key: `${selected.id}-${scriptId}-${i}`,
+            key: `missing-${selected.id}-${scriptId}-${i}`,
             scriptId,
-            title: file.scriptTitles[i] || script?.title || '未命名脚本',
-            recordedAt: script?.recordedAt || selected.releasedAt,
-            kind: script?.kind === 'init' ? '初始化' : '增量',
-            districtName: district?.name || file.districtName,
-            userName: user?.name || file.userName,
-            dbName: user?.dbName || file.dbName,
-            fileName: file.fileName,
-            released: true,
-            missing: !script
+            title: file.scriptTitles[i] || '未命名脚本',
+            recordedAt: selected.releasedAt,
+            kind: '增量',
+            userName: file.userName,
+            dbName: file.dbName,
+            shareText: file.districtName,
+            missing: true,
+            inSelected: true,
+            releasedDistrictIds: districtIndex.get(scriptId) ?? new Set()
           })
         })
-      }
-
-      const included = new Set(list.map((row) => row.scriptId).filter(Boolean) as string[])
-      for (const script of state.scripts) {
-        if (systemId && script.systemId !== systemId) continue
-        if (selected.districtId && script.districtId !== selected.districtId) continue
-        if (included.has(script.id)) continue
-        const user = users.get(script.userId)
-        const district = districts.get(script.districtId)
-        list.push({
-          key: `pending-${script.id}`,
-          scriptId: script.id,
-          title: script.title,
-          recordedAt: script.recordedAt,
-          kind: script.kind === 'init' ? '初始化' : '增量',
-          districtName: district?.name ?? '',
-          userName: user?.name ?? '',
-          dbName: user?.dbName ?? '',
-          fileName: '',
-          released: false,
-          missing: false
-        })
-      }
-    } else {
-      for (const script of state.scripts) {
-        if (systemId && script.systemId !== systemId) continue
-        const user = users.get(script.userId)
-        const district = districts.get(script.districtId)
-        list.push({
-          key: script.id,
-          scriptId: script.id,
-          title: script.title,
-          recordedAt: script.recordedAt,
-          kind: script.kind === 'init' ? '初始化' : '增量',
-          districtName: district?.name ?? '',
-          userName: user?.name ?? '',
-          dbName: user?.dbName ?? '',
-          fileName: '',
-          released: index.has(script.id),
-          missing: false
-        })
-      }
+      })
     }
 
     return list.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt) || a.title.localeCompare(b.title, 'zh'))
-  }, [state, systemId, selected, index])
+  }, [state, systemId, selected, districtIndex, districtFilter, systemDistricts])
 
   const rows = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     return allRows.filter((row) => {
-      if (filter === 'released' && !row.released) return false
-      if (filter === 'pending' && row.released) return false
+      const releasedHere =
+        districtFilter === 'all' ? row.releasedDistrictIds.size > 0 : row.releasedDistrictIds.has(districtFilter)
+      if (statusFilter === 'released' && !releasedHere) return false
+      if (statusFilter === 'pending' && releasedHere) return false
       if (!keyword) return true
       return (
         row.title.toLowerCase().includes(keyword) ||
         row.userName.toLowerCase().includes(keyword) ||
         row.dbName.toLowerCase().includes(keyword) ||
-        row.districtName.toLowerCase().includes(keyword) ||
+        row.shareText.toLowerCase().includes(keyword) ||
         (contents[row.scriptId ?? ''] ?? '').toLowerCase().includes(keyword)
       )
     })
-  }, [allRows, filter, query, contents])
+  }, [allRows, statusFilter, districtFilter, query, contents])
 
-  const releasedCount = allRows.filter((row) => row.released).length
-  const pendingCount = allRows.filter((row) => !row.released).length
+  const releasedCount = allRows.filter((row) =>
+    districtFilter === 'all' ? row.releasedDistrictIds.size > 0 : row.releasedDistrictIds.has(districtFilter)
+  ).length
+  const pendingCount = allRows.length - releasedCount
+  const colCount = 5 + systemDistricts.length
 
   const contentStamp = useMemo(
     () =>
@@ -200,11 +203,13 @@ export function HistoryDrawer({
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
       <button className="h-full flex-1 bg-[#1c1b18]/25" onClick={onClose} aria-label="关闭" />
-      <aside className="flex h-full w-[min(1180px,96vw)] flex-col border-l border-line bg-sheet shadow-card">
+      <aside className="flex h-full w-[min(1280px,96vw)] flex-col border-l border-line bg-sheet shadow-card">
         <div className="flex items-start justify-between px-6 pb-3 pt-5">
           <div>
             <h2 className="font-serif text-[22px]">上线履历</h2>
-            <p className="mt-1 text-[12px] text-mute">点选一条上线记录，下方表格列出 SQL 详情，绿色格子表示已上线。</p>
+            <p className="mt-1 text-[12px] text-mute">
+              可查看本系统全部区县。绿色格子表示该区县已上线该脚本，点选批次可对照本次导出。
+            </p>
           </div>
           <button className="btn-ghost" onClick={onClose}>
             关闭
@@ -258,10 +263,18 @@ export function HistoryDrawer({
           </div>
         ) : null}
 
-        <div className="flex items-center gap-3 px-6 py-3">
+        <div className="flex flex-wrap items-center gap-3 px-6 py-3">
+          <select className="field w-auto py-1.5" value={districtFilter} onChange={(e) => setDistrictFilter(e.target.value)}>
+            <option value="all">全部区县</option>
+            {systemDistricts.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
           <Segmented
-            value={filter}
-            onChange={setFilter}
+            value={statusFilter}
+            onChange={setStatusFilter}
             options={[
               { value: 'all', label: `全部 ${allRows.length}` },
               { value: 'released', label: `已上线 ${releasedCount}` },
@@ -281,11 +294,14 @@ export function HistoryDrawer({
             <thead>
               <tr>
                 <th className="w-[108px]">修改日期</th>
-                <th className="w-[220px]">标题</th>
+                <th className="w-[200px]">标题</th>
                 <th>修改内容</th>
-                <th className="w-[100px]">区县</th>
                 <th className="w-[120px]">用户 / 库</th>
-                <th className="w-[88px]">已上线</th>
+                {systemDistricts.map((item) => (
+                  <th key={item.id} className="cell-dist">
+                    {item.name}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -294,34 +310,45 @@ export function HistoryDrawer({
                 const isOpen = expandedId === row.key
                 return (
                   <Fragment key={row.key}>
-                    <tr
-                      className={isOpen ? 'is-open' : ''}
-                      onClick={() => setExpandedId(isOpen ? null : row.key)}
-                    >
+                    <tr className={isOpen ? 'is-open' : ''} onClick={() => setExpandedId(isOpen ? null : row.key)}>
                       <td>{formatSlashDate(row.recordedAt)}</td>
                       <td>
-                        <div className="font-medium">{row.title}</div>
+                        <div className="font-medium">
+                          {row.title}
+                          {row.inSelected ? <span className="ml-1 text-[10px] text-accent">本批次</span> : null}
+                        </div>
                         <div className="mt-0.5 text-[11px] text-mute">
-                          {row.kind}
-                          {row.fileName ? ` · ${row.fileName}` : ''}
+                          {row.kind} · {row.shareText}
                           {row.missing ? ' · 脚本已删除' : ''}
                         </div>
                       </td>
                       <td>
                         <pre className={`ledger-sql ${isOpen ? 'is-open' : ''}`}>
-                          {row.missing ? '脚本已删除，无法查看原文。' : sql === undefined ? '读取中…' : sql || '（空脚本）'}
+                          {row.missing
+                            ? '脚本已删除，无法查看原文。'
+                            : sql === undefined
+                              ? '读取中…'
+                              : isOpen
+                                ? sql || '（空脚本）'
+                                : previewSql(sql || '', 4)}
                         </pre>
                       </td>
-                      <td>{row.districtName || '-'}</td>
                       <td>
                         <div>{row.userName || '-'}</div>
                         <div className="font-mono text-[11px] text-mute">{row.dbName}</div>
                       </td>
-                      <td className={row.released ? 'cell-on' : 'cell-off'}>{row.released ? '已上线' : ''}</td>
+                      {systemDistricts.map((item) => {
+                        const on = row.releasedDistrictIds.has(item.id)
+                        return (
+                          <td key={item.id} className={`cell-dist ${on ? 'cell-on' : 'cell-off'}`}>
+                            {on ? '已上线' : ''}
+                          </td>
+                        )
+                      })}
                     </tr>
                     {isOpen ? (
                       <tr className="ledger-detail" key={`${row.key}-detail`}>
-                        <td colSpan={6}>
+                        <td colSpan={colCount}>
                           <div className="mb-2 text-[12px] text-mute">SQL 详情 · 再次点击该行可收起</div>
                           <HighlightedSql value={row.missing ? '' : sql || ''} />
                         </td>
@@ -332,8 +359,8 @@ export function HistoryDrawer({
               })}
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-mute">
-                    {selected ? '该记录下没有脚本。' : '请先选择一条上线记录。'}
+                  <td colSpan={Math.max(colCount, 1)} className="py-10 text-center text-mute">
+                    当前筛选下没有脚本。
                   </td>
                 </tr>
               ) : null}

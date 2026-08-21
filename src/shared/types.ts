@@ -1,5 +1,6 @@
 export type ScriptKind = 'incremental' | 'init'
 export type ReleaseMode = 'range' | 'full' | 'init'
+export type ScriptShare = 'current' | 'all' | 'selected'
 
 export interface System {
   id: string
@@ -36,6 +37,8 @@ export interface Script {
   remark: string
   recordedAt: string
   archived?: boolean
+  share?: ScriptShare
+  shareDistrictIds?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -43,6 +46,7 @@ export interface Script {
 export interface ReleaseFile {
   userId: string
   userName: string
+  districtId?: string
   districtName: string
   dbName: string
   fileName: string

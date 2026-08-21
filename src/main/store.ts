@@ -9,14 +9,6 @@ import {
   rmSync
 } from 'fs'
 import { join } from 'path'
-import {
-  buildMergedSql,
-  buildReleaseFiles,
-  formatStamp,
-  safeFileName,
-  selectScripts,
-  uniqueSqlFileName
-} from '@shared/release'
 import type {
   AppConfig,
   AppState,
@@ -26,8 +18,18 @@ import type {
   ReleaseParams,
   Script,
   ScriptKind,
+  ScriptShare,
   System
 } from '@shared/types'
+import {
+  buildMergedSql,
+  buildReleaseFiles,
+  collectShareWarnings,
+  formatStamp,
+  safeFileName,
+  selectScripts,
+  uniqueSqlFileName
+} from '@shared/release'
 
 const EMPTY: AppState = {
   systems: [],
@@ -229,6 +231,8 @@ export class Store {
     remark?: string
     recordedAt?: string
     content?: string
+    share?: ScriptShare
+    shareDistrictIds?: string[]
   }): Script {
     const user = this.requireUser(input.userId)
     const title = input.title.trim()
@@ -244,6 +248,8 @@ export class Store {
       remark: input.remark?.trim() ?? '',
       recordedAt: input.recordedAt || ts,
       archived: false,
+      share: input.share || 'current',
+      shareDistrictIds: input.share === 'selected' ? input.shareDistrictIds ?? [] : [],
       createdAt: ts,
       updatedAt: ts
     }
@@ -259,6 +265,8 @@ export class Store {
     kind: ScriptKind
     remark?: string
     recordedAt?: string
+    share?: ScriptShare
+    shareDistrictIds?: string[]
   }): Script {
     const item = this.requireScript(input.id)
     this.assertWritable(item)
@@ -268,6 +276,10 @@ export class Store {
     item.kind = input.kind
     item.remark = input.remark?.trim() ?? ''
     if (input.recordedAt) item.recordedAt = input.recordedAt
+    if (input.share) {
+      item.share = input.share
+      item.shareDistrictIds = input.share === 'selected' ? input.shareDistrictIds ?? [] : []
+    }
     item.updatedAt = nowIso()
     this.saveMeta()
     return item
@@ -334,11 +346,9 @@ export class Store {
     const scripts = selectScripts(this.state, params)
     const users = this.state.users.filter((u) => u.systemId === params.systemId)
     const districts = this.state.districts.filter((d) => d.systemId === params.systemId)
-    const files = buildReleaseFiles(scripts, users, districts, params.releasedAt || nowIso())
-    const warnings: string[] = []
+    const files = buildReleaseFiles(scripts, users, districts, params.releasedAt || nowIso(), params.districtId)
+    const warnings = collectShareWarnings(scripts, users, districts, params.districtId)
     if (!files.length) warnings.push('当前条件下没有可导出的脚本')
-    const missingUsers = scripts.filter((s) => !users.some((u) => u.id === s.userId))
-    if (missingUsers.length) warnings.push('存在找不到所属用户的脚本，已跳过')
     return {
       files,
       scriptCount: scripts.length,
@@ -380,7 +390,7 @@ export class Store {
       })
       const sql = buildMergedSql({
         systemName: system.name,
-        districtName: district?.name || file.districtName,
+        districtName: file.districtName || district?.name || '',
         userName: user.name,
         dbName: user.dbName,
         releaseName: name,
