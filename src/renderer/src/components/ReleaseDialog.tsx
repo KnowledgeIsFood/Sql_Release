@@ -1,0 +1,289 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { AppState, ReleaseMode, ReleaseParams, ReleasePreview } from '@shared/types'
+import { MODE_LABEL, selectScripts } from '@shared/release'
+import { daysAgoDate, errorMessage, formatShort, fromDateTimeInput, toDateTimeInput, todayDate } from '../lib/time'
+import { LockIcon, Modal } from './ui'
+
+export function ReleaseDialog({
+  open,
+  state,
+  systemId,
+  systemName,
+  districtId,
+  districtName,
+  onClose,
+  onDone,
+  onToast
+}: {
+  open: boolean
+  state: AppState
+  systemId: string
+  systemName: string
+  districtId: string | null
+  districtName: string
+  onClose: () => void
+  onDone: () => void
+  onToast: (msg: string) => void
+}) {
+  const [name, setName] = useState('')
+  const [mode, setMode] = useState<ReleaseMode>('range')
+  const [scopeDistrict, setScopeDistrict] = useState(Boolean(districtId))
+  const [rangeFrom, setRangeFrom] = useState(daysAgoDate(30))
+  const [rangeTo, setRangeTo] = useState(todayDate())
+  const [releasedAt, setReleasedAt] = useState(toDateTimeInput(new Date().toISOString()))
+  const [exportPath, setExportPath] = useState('')
+  const [remark, setRemark] = useState('')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [preview, setPreview] = useState<ReleasePreview | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const candidates = useMemo(
+    () =>
+      selectScripts(state, {
+        systemId,
+        districtId: scopeDistrict ? districtId : null,
+        mode,
+        rangeFrom: mode === 'range' ? rangeFrom : undefined,
+        rangeTo: mode === 'range' ? rangeTo : undefined
+      }),
+    [state, systemId, districtId, scopeDistrict, mode, rangeFrom, rangeTo]
+  )
+
+  const candidateKey = candidates.map((item) => item.id).join(',')
+
+  const params: ReleaseParams = useMemo(
+    () => ({
+      systemId,
+      districtId: scopeDistrict ? districtId : null,
+      name,
+      mode,
+      rangeFrom: mode === 'range' ? rangeFrom : undefined,
+      rangeTo: mode === 'range' ? rangeTo : undefined,
+      releasedAt: fromDateTimeInput(releasedAt),
+      exportPath: exportPath || undefined,
+      remark,
+      scriptIds: selectedIds
+    }),
+    [systemId, districtId, scopeDistrict, name, mode, rangeFrom, rangeTo, releasedAt, exportPath, remark, selectedIds]
+  )
+
+  useEffect(() => {
+    if (!open) return
+    setName(`${systemName} ${todayDate().replace(/-/g, '')} 上线`)
+    setMode('range')
+    setScopeDistrict(Boolean(districtId))
+    setRangeFrom(daysAgoDate(30))
+    setRangeTo(todayDate())
+    setReleasedAt(toDateTimeInput(new Date().toISOString()))
+    setExportPath('')
+    setRemark('')
+  }, [open, systemName, districtId])
+
+  useEffect(() => {
+    if (!open) return
+    setSelectedIds(candidates.map((item) => item.id))
+  }, [open, candidateKey])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    window.api
+      .previewRelease(params)
+      .then((result) => {
+        if (!cancelled) setPreview(result as ReleasePreview)
+      })
+      .catch(() => {
+        if (!cancelled) setPreview(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, params])
+
+  const users = useMemo(() => new Map(state.users.map((item) => [item.id, item])), [state.users])
+  const districts = useMemo(() => new Map(state.districts.map((item) => [item.id, item])), [state.districts])
+
+  function toggle(id: string) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+
+  async function chooseDir() {
+    const dir = await window.api.chooseExportDir()
+    if (dir) setExportPath(dir)
+  }
+
+  async function submit() {
+    try {
+      if (!selectedIds.length) throw new Error('请至少选择一条脚本')
+      setBusy(true)
+      const release = await window.api.executeRelease(params)
+      onToast(`已记录上线，导出 ${release.files.length} 个文件，相关脚本已归档`)
+      onDone()
+      onClose()
+      await window.api.openPath(release.exportPath)
+    } catch (err) {
+      onToast(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      wide
+      title="上线发包"
+      subtitle="先按范围筛出脚本，再勾选本次要导出的条目。不会连接数据库。"
+    >
+      <div className="grid grid-cols-2 gap-4">
+        <label className="col-span-2">
+          <span className="label">上线标记</span>
+          <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：8月政务库例行上线" />
+        </label>
+        <label>
+          <span className="label">上线时间</span>
+          <input className="field" type="datetime-local" value={releasedAt} onChange={(e) => setReleasedAt(e.target.value)} />
+        </label>
+        <label>
+          <span className="label">范围</span>
+          <select
+            className="field"
+            value={scopeDistrict ? 'district' : 'system'}
+            onChange={(e) => setScopeDistrict(e.target.value === 'district')}
+            disabled={!districtId}
+          >
+            <option value="system">整个系统</option>
+            <option value="district">{districtName ? `仅 ${districtName}` : '当前区县'}</option>
+          </select>
+        </label>
+        <div className="col-span-2">
+          <span className="label">导出方式</span>
+          <div className="grid grid-cols-3 gap-2">
+            {(['range', 'full', 'init'] as ReleaseMode[]).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setMode(item)}
+                className={`rounded-xl border px-3 py-3 text-left ${
+                  mode === item ? 'border-accent bg-accent-soft' : 'border-line bg-white hover:border-accent/30'
+                }`}
+              >
+                <div className="text-[13px] font-medium">{MODE_LABEL[item]}</div>
+                <div className="mt-1 text-[11px] leading-4 text-mute">
+                  {item === 'range' ? '按记录时间筛选增量脚本' : item === 'full' ? '该范围内全部增量脚本' : '仅初始化脚本'}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+        {mode === 'range' ? (
+          <>
+            <label>
+              <span className="label">起始日期</span>
+              <input className="field" type="date" value={rangeFrom} onChange={(e) => setRangeFrom(e.target.value)} />
+            </label>
+            <label>
+              <span className="label">结束日期</span>
+              <input className="field" type="date" value={rangeTo} onChange={(e) => setRangeTo(e.target.value)} />
+            </label>
+          </>
+        ) : null}
+        <div className="col-span-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[12px] text-mute">
+              选择脚本 · 已选 {selectedIds.length}/{candidates.length}
+            </span>
+            <div className="flex gap-2">
+              <button className="btn-ghost px-2 py-0.5 text-[12px]" type="button" onClick={() => setSelectedIds(candidates.map((item) => item.id))}>
+                全选
+              </button>
+              <button className="btn-ghost px-2 py-0.5 text-[12px]" type="button" onClick={() => setSelectedIds([])}>
+                全不选
+              </button>
+            </div>
+          </div>
+          <div className="max-h-52 overflow-auto rounded-xl border border-line bg-white">
+            {candidates.map((item) => {
+              const user = users.get(item.userId)
+              const district = districts.get(item.districtId)
+              const checked = selectedIds.includes(item.id)
+              return (
+                <label
+                  key={item.id}
+                  className="flex cursor-pointer items-start gap-2.5 border-b border-line/70 px-3 py-2 last:border-b-0 hover:bg-[#fffdf6]"
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-1 accent-[#3d5c51]"
+                    checked={checked}
+                    onChange={() => toggle(item.id)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      {item.archived ? <LockIcon className="h-3 w-3" /> : null}
+                      <div className="truncate text-[13px]">{item.title}</div>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-mute">
+                      {district?.name || '区县'} · {user?.name || '用户'} · {item.kind === 'init' ? '初始化' : '增量'} · {formatShort(item.recordedAt)}
+                    </div>
+                  </div>
+                </label>
+              )
+            })}
+            {candidates.length === 0 ? (
+              <div className="px-3 py-6 text-center text-[12px] text-mute">当前条件下没有可选择的脚本</div>
+            ) : null}
+          </div>
+        </div>
+        <label className="col-span-2">
+          <span className="label">导出目录（可选，默认写入数据目录 /exports）</span>
+          <div className="flex gap-2">
+            <input className="field" value={exportPath} placeholder="使用默认目录" onChange={(e) => setExportPath(e.target.value)} />
+            <button className="btn-line shrink-0" type="button" onClick={chooseDir}>
+              选择
+            </button>
+          </div>
+        </label>
+        <label className="col-span-2">
+          <span className="label">备注</span>
+          <input className="field" value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="可空" />
+        </label>
+      </div>
+
+      <div className="mt-5 rounded-xl border border-line bg-white/70 p-4">
+        <div className="mb-3 flex items-baseline justify-between">
+          <div className="text-[13px] font-medium">导出预览</div>
+          <div className="text-[12px] text-mute">
+            {preview ? `${preview.files.length} 个文件 · ${preview.scriptCount} 条脚本` : '计算中…'}
+          </div>
+        </div>
+        {preview?.warnings?.length ? (
+          <p className="mb-3 text-[12px] text-clay">{preview.warnings.join('；')}</p>
+        ) : null}
+        <div className="max-h-32 space-y-2 overflow-auto">
+          {preview?.files.map((file) => (
+            <div key={file.userId} className="flex items-start justify-between gap-3 text-[12px]">
+              <div>
+                <div className="font-mono text-[12px]">{file.fileName}</div>
+                <div className="mt-0.5 text-mute">
+                  {file.districtName} · {file.userName} · {file.scriptIds.length} 条
+                </div>
+              </div>
+            </div>
+          ))}
+          {preview && preview.files.length === 0 ? <div className="text-[12px] text-mute">没有可导出的脚本</div> : null}
+        </div>
+      </div>
+
+      <div className="mt-6 flex justify-end gap-2">
+        <button className="btn-ghost" type="button" onClick={onClose}>
+          取消
+        </button>
+        <button className="btn-primary" type="button" disabled={busy || !selectedIds.length} onClick={submit}>
+          {busy ? '正在导出…' : '记录并导出'}
+        </button>
+      </div>
+    </Modal>
+  )
+}

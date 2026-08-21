@@ -1,0 +1,36 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopApi } from '@shared/api'
+
+const invoke = <T>(action: string, payload?: unknown): Promise<T> =>
+  ipcRenderer.invoke('api', action, payload)
+
+const api: DesktopApi = {
+  getState: () => invoke('getState'),
+  getConfig: () => invoke('getConfig'),
+  chooseDataDir: () => invoke('chooseDataDir'),
+  setDataDir: (dir: string) => invoke('setDataDir', dir),
+  resetDataDir: () => invoke('resetDataDir'),
+  chooseExportDir: () => invoke('chooseExportDir'),
+  openPath: (path: string) => invoke('openPath', path),
+  createSystem: (payload) => invoke('createSystem', payload),
+  updateSystem: (payload) => invoke('updateSystem', payload),
+  deleteSystem: (id) => invoke('deleteSystem', id),
+  createDistrict: (payload) => invoke('createDistrict', payload),
+  updateDistrict: (payload) => invoke('updateDistrict', payload),
+  deleteDistrict: (id) => invoke('deleteDistrict', id),
+  createUser: (payload) => invoke('createUser', payload),
+  updateUser: (payload) => invoke('updateUser', payload),
+  deleteUser: (id) => invoke('deleteUser', id),
+  createScript: (payload) => invoke('createScript', payload),
+  updateScript: (payload) => invoke('updateScript', payload),
+  deleteScript: (id) => invoke('deleteScript', id),
+  getScriptContent: (id) => invoke('getScriptContent', id),
+  saveScriptContent: (payload) => invoke('saveScriptContent', payload),
+  setScriptArchived: (payload) => invoke('setScriptArchived', payload),
+  importScripts: (userId) => invoke('importScripts', userId),
+  previewRelease: (payload) => invoke('previewRelease', payload),
+  executeRelease: (payload) => invoke('executeRelease', payload),
+  deleteRelease: (id) => invoke('deleteRelease', id)
+}
+
+contextBridge.exposeInMainWorld('api', api)

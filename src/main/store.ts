@@ -1,0 +1,522 @@
+import { app, dialog, shell } from 'electron'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  rmSync
+} from 'fs'
+import { join } from 'path'
+import {
+  buildMergedSql,
+  buildReleaseFiles,
+  formatStamp,
+  safeFileName,
+  selectScripts,
+  uniqueSqlFileName
+} from '@shared/release'
+import type {
+  AppConfig,
+  AppState,
+  DbUser,
+  District,
+  Release,
+  ReleaseParams,
+  Script,
+  ScriptKind,
+  System
+} from '@shared/types'
+
+const EMPTY: AppState = {
+  systems: [],
+  districts: [],
+  users: [],
+  scripts: [],
+  releases: []
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function id(): string {
+  return crypto.randomUUID()
+}
+
+export class Store {
+  private configPath: string
+  private config: AppConfig
+  private state: AppState = structuredClone(EMPTY)
+
+  constructor() {
+    this.configPath = join(app.getPath('userData'), 'config.json')
+    this.config = this.readConfig()
+    this.ensureDirs()
+    this.state = this.readMeta()
+  }
+
+  getConfig(): AppConfig {
+    return { ...this.config }
+  }
+
+  getState(): AppState {
+    return structuredClone(this.state)
+  }
+
+  async chooseDataDir(): Promise<string | null> {
+    const result = await dialog.showOpenDialog({
+      title: '选择数据目录',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || !result.filePaths[0]) return null
+    this.setDataDir(result.filePaths[0])
+    return this.config.dataDir
+  }
+
+  setDataDir(dir: string): AppConfig {
+    const next = dir.trim()
+    if (!next) throw new Error('请选择数据目录')
+    this.config.dataDir = next
+    this.writeJson(this.configPath, this.config)
+    this.ensureDirs()
+    this.state = this.readMeta()
+    return this.getConfig()
+  }
+
+  resetDataDir(): AppConfig {
+    return this.setDataDir(join(app.getPath('documents'), 'SQL上线簿'))
+  }
+
+  async chooseExportDir(): Promise<string | null> {
+    const result = await dialog.showOpenDialog({
+      title: '选择导出目录',
+      defaultPath: join(this.config.dataDir, 'exports'),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || !result.filePaths[0]) return null
+    return result.filePaths[0]
+  }
+
+  async openPath(target: string): Promise<void> {
+    if (!target) return
+    await shell.openPath(target)
+  }
+
+  createSystem(input: { name: string; remark?: string }): System {
+    const name = input.name.trim()
+    if (!name) throw new Error('请填写系统名称')
+    const item: System = {
+      id: id(),
+      name,
+      remark: input.remark?.trim() ?? '',
+      createdAt: nowIso()
+    }
+    this.state.systems.push(item)
+    this.saveMeta()
+    return item
+  }
+
+  updateSystem(input: { id: string; name: string; remark?: string }): System {
+    const item = this.requireSystem(input.id)
+    const name = input.name.trim()
+    if (!name) throw new Error('请填写系统名称')
+    item.name = name
+    item.remark = input.remark?.trim() ?? ''
+    this.saveMeta()
+    return item
+  }
+
+  deleteSystem(systemId: string): void {
+    const scripts = this.state.scripts.filter((s) => s.systemId === systemId)
+    this.state.systems = this.state.systems.filter((s) => s.id !== systemId)
+    this.state.districts = this.state.districts.filter((d) => d.systemId !== systemId)
+    this.state.users = this.state.users.filter((u) => u.systemId !== systemId)
+    this.state.scripts = this.state.scripts.filter((s) => s.systemId !== systemId)
+    this.state.releases = this.state.releases.filter((r) => r.systemId !== systemId)
+    for (const script of scripts) this.removeScriptFile(script.id)
+    this.saveMeta()
+  }
+
+  createDistrict(input: { systemId: string; name: string; code?: string }): District {
+    this.requireSystem(input.systemId)
+    const name = input.name.trim()
+    if (!name) throw new Error('请填写区县名称')
+    const item: District = {
+      id: id(),
+      systemId: input.systemId,
+      name,
+      code: input.code?.trim() ?? '',
+      createdAt: nowIso()
+    }
+    this.state.districts.push(item)
+    this.saveMeta()
+    return item
+  }
+
+  updateDistrict(input: { id: string; name: string; code?: string }): District {
+    const item = this.requireDistrict(input.id)
+    const name = input.name.trim()
+    if (!name) throw new Error('请填写区县名称')
+    item.name = name
+    item.code = input.code?.trim() ?? ''
+    this.saveMeta()
+    return item
+  }
+
+  deleteDistrict(districtId: string): void {
+    const scripts = this.state.scripts.filter((s) => s.districtId === districtId)
+    if (this.state.users.some((u) => u.districtId === districtId) || scripts.length) {
+      throw new Error('该区县下还有用户或脚本，请先删除后再试')
+    }
+    this.state.districts = this.state.districts.filter((d) => d.id !== districtId)
+    this.saveMeta()
+  }
+
+  createUser(input: {
+    systemId: string
+    districtId: string
+    name: string
+    dbName: string
+    remark?: string
+  }): DbUser {
+    this.requireSystem(input.systemId)
+    this.requireDistrict(input.districtId)
+    const name = input.name.trim()
+    const dbName = input.dbName.trim()
+    if (!name) throw new Error('请填写用户名称')
+    if (!dbName) throw new Error('请填写库名')
+    const item: DbUser = {
+      id: id(),
+      systemId: input.systemId,
+      districtId: input.districtId,
+      name,
+      dbName,
+      remark: input.remark?.trim() ?? '',
+      createdAt: nowIso()
+    }
+    this.state.users.push(item)
+    this.saveMeta()
+    return item
+  }
+
+  updateUser(input: { id: string; name: string; dbName: string; remark?: string }): DbUser {
+    const item = this.requireUser(input.id)
+    const name = input.name.trim()
+    const dbName = input.dbName.trim()
+    if (!name) throw new Error('请填写用户名称')
+    if (!dbName) throw new Error('请填写库名')
+    item.name = name
+    item.dbName = dbName
+    item.remark = input.remark?.trim() ?? ''
+    this.saveMeta()
+    return item
+  }
+
+  deleteUser(userId: string): void {
+    if (this.state.scripts.some((s) => s.userId === userId)) {
+      throw new Error('该用户下还有脚本，请先删除后再试')
+    }
+    this.state.users = this.state.users.filter((u) => u.id !== userId)
+    this.saveMeta()
+  }
+
+  createScript(input: {
+    userId: string
+    title: string
+    kind: ScriptKind
+    remark?: string
+    recordedAt?: string
+    content?: string
+  }): Script {
+    const user = this.requireUser(input.userId)
+    const title = input.title.trim()
+    if (!title) throw new Error('请填写脚本标题')
+    const ts = nowIso()
+    const item: Script = {
+      id: id(),
+      systemId: user.systemId,
+      districtId: user.districtId,
+      userId: user.id,
+      title,
+      kind: input.kind,
+      remark: input.remark?.trim() ?? '',
+      recordedAt: input.recordedAt || ts,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts
+    }
+    this.state.scripts.push(item)
+    this.writeScriptFile(item.id, input.content ?? '')
+    this.saveMeta()
+    return item
+  }
+
+  updateScript(input: {
+    id: string
+    title: string
+    kind: ScriptKind
+    remark?: string
+    recordedAt?: string
+  }): Script {
+    const item = this.requireScript(input.id)
+    this.assertWritable(item)
+    const title = input.title.trim()
+    if (!title) throw new Error('请填写脚本标题')
+    item.title = title
+    item.kind = input.kind
+    item.remark = input.remark?.trim() ?? ''
+    if (input.recordedAt) item.recordedAt = input.recordedAt
+    item.updatedAt = nowIso()
+    this.saveMeta()
+    return item
+  }
+
+  deleteScript(scriptId: string): void {
+    const item = this.requireScript(scriptId)
+    this.assertWritable(item)
+    this.state.scripts = this.state.scripts.filter((s) => s.id !== scriptId)
+    this.removeScriptFile(scriptId)
+    this.saveMeta()
+  }
+
+  getScriptContent(scriptId: string): string {
+    this.requireScript(scriptId)
+    const path = this.scriptPath(scriptId)
+    if (!existsSync(path)) return ''
+    return readFileSync(path, 'utf8')
+  }
+
+  saveScriptContent(input: { id: string; content: string }): Script {
+    const item = this.requireScript(input.id)
+    this.assertWritable(item)
+    this.writeScriptFile(item.id, input.content)
+    item.updatedAt = nowIso()
+    this.saveMeta()
+    return item
+  }
+
+  setScriptArchived(input: { id: string; archived: boolean }): Script {
+    const item = this.requireScript(input.id)
+    item.archived = Boolean(input.archived)
+    item.updatedAt = nowIso()
+    this.saveMeta()
+    return item
+  }
+
+  async importScripts(userId: string): Promise<Script[]> {
+    this.requireUser(userId)
+    const result = await dialog.showOpenDialog({
+      title: '导入 SQL 文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'SQL', extensions: ['sql'] }]
+    })
+    if (result.canceled) return []
+    const created: Script[] = []
+    for (const file of result.filePaths) {
+      const content = readFileSync(file, 'utf8')
+      const base = file.replace(/^.*[\\/]/, '').replace(/\.sql$/i, '')
+      created.push(
+        this.createScript({
+          userId,
+          title: base,
+          kind: 'incremental',
+          content
+        })
+      )
+    }
+    return created
+  }
+
+  previewRelease(params: ReleaseParams) {
+    const system = this.requireSystem(params.systemId)
+    const scripts = selectScripts(this.state, params)
+    const users = this.state.users.filter((u) => u.systemId === params.systemId)
+    const districts = this.state.districts.filter((d) => d.systemId === params.systemId)
+    const files = buildReleaseFiles(scripts, users, districts, params.releasedAt || nowIso())
+    const warnings: string[] = []
+    if (!files.length) warnings.push('当前条件下没有可导出的脚本')
+    const missingUsers = scripts.filter((s) => !users.some((u) => u.id === s.userId))
+    if (missingUsers.length) warnings.push('存在找不到所属用户的脚本，已跳过')
+    return {
+      files,
+      scriptCount: scripts.length,
+      warnings,
+      systemName: system.name
+    }
+  }
+
+  executeRelease(params: ReleaseParams): Release {
+    const system = this.requireSystem(params.systemId)
+    const name = params.name.trim()
+    if (!name) throw new Error('请填写上线标记')
+    const releasedAt = params.releasedAt || nowIso()
+    const preview = this.previewRelease({ ...params, releasedAt })
+    if (!preview.files.length) throw new Error('当前条件下没有可导出的脚本')
+
+    const folderName = `${formatStamp(releasedAt, 'folder')}-${safeFileName(name)}`
+    const exportPath = params.exportPath?.trim()
+      ? join(params.exportPath.trim(), folderName)
+      : join(this.config.dataDir, 'exports', folderName)
+    mkdirSync(exportPath, { recursive: true })
+    const usedOnDisk = new Set<string>()
+    const existsOnDisk = (fileName: string) => existsSync(join(exportPath, fileName))
+
+    const district = params.districtId ? this.state.districts.find((d) => d.id === params.districtId) : null
+    const writtenFiles = []
+
+    for (const file of preview.files) {
+      const user = this.requireUser(file.userId)
+      const scripts = file.scriptIds.map((scriptId) => {
+        const meta = this.requireScript(scriptId)
+        return {
+          title: meta.title,
+          kind: meta.kind,
+          recordedAt: meta.recordedAt,
+          remark: meta.remark,
+          content: this.getScriptContent(scriptId)
+        }
+      })
+      const sql = buildMergedSql({
+        systemName: system.name,
+        districtName: district?.name || file.districtName,
+        userName: user.name,
+        dbName: user.dbName,
+        releaseName: name,
+        mode: params.mode,
+        rangeFrom: params.rangeFrom,
+        rangeTo: params.rangeTo,
+        releasedAt,
+        scripts
+      })
+      const fileName = uniqueSqlFileName(file.fileName, usedOnDisk, existsOnDisk)
+      writeFileSync(join(exportPath, fileName), sql, 'utf8')
+      writtenFiles.push({ ...file, fileName })
+    }
+
+    const release: Release = {
+      id: id(),
+      systemId: system.id,
+      systemName: system.name,
+      districtId: params.districtId ?? null,
+      name,
+      mode: params.mode,
+      rangeFrom: params.rangeFrom,
+      rangeTo: params.rangeTo,
+      releasedAt,
+      exportPath,
+      files: writtenFiles,
+      remark: params.remark?.trim() ?? ''
+    }
+    this.state.releases.unshift(release)
+    const archivedIds = new Set(writtenFiles.flatMap((file) => file.scriptIds))
+    const ts = nowIso()
+    for (const script of this.state.scripts) {
+      if (!archivedIds.has(script.id) || script.archived) continue
+      script.archived = true
+      script.updatedAt = ts
+    }
+    this.saveMeta()
+    return release
+  }
+
+  deleteRelease(releaseId: string): void {
+    this.state.releases = this.state.releases.filter((r) => r.id !== releaseId)
+    this.saveMeta()
+  }
+
+  private readConfig(): AppConfig {
+    if (existsSync(this.configPath)) {
+      try {
+        return JSON.parse(readFileSync(this.configPath, 'utf8')) as AppConfig
+      } catch {
+        /* fall through */
+      }
+    }
+    const dataDir = join(app.getPath('documents'), 'SQL上线簿')
+    const config = { dataDir }
+    mkdirSync(app.getPath('userData'), { recursive: true })
+    this.writeJson(this.configPath, config)
+    return config
+  }
+
+  private ensureDirs(): void {
+    mkdirSync(this.config.dataDir, { recursive: true })
+    mkdirSync(join(this.config.dataDir, 'scripts'), { recursive: true })
+    mkdirSync(join(this.config.dataDir, 'exports'), { recursive: true })
+  }
+
+  private metaPath(): string {
+    return join(this.config.dataDir, 'meta.json')
+  }
+
+  private readMeta(): AppState {
+    const path = this.metaPath()
+    if (!existsSync(path)) return structuredClone(EMPTY)
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<AppState>
+      return {
+        systems: parsed.systems ?? [],
+        districts: parsed.districts ?? [],
+        users: parsed.users ?? [],
+        scripts: parsed.scripts ?? [],
+        releases: parsed.releases ?? []
+      }
+    } catch {
+      return structuredClone(EMPTY)
+    }
+  }
+
+  private saveMeta(): void {
+    this.writeJson(this.metaPath(), this.state)
+  }
+
+  private writeJson(path: string, data: unknown): void {
+    const tmp = `${path}.tmp`
+    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
+    if (existsSync(path)) unlinkSync(path)
+    renameSync(tmp, path)
+  }
+
+  private scriptPath(scriptId: string): string {
+    return join(this.config.dataDir, 'scripts', `${scriptId}.sql`)
+  }
+
+  private writeScriptFile(scriptId: string, content: string): void {
+    writeFileSync(this.scriptPath(scriptId), content, 'utf8')
+  }
+
+  private removeScriptFile(scriptId: string): void {
+    const path = this.scriptPath(scriptId)
+    if (existsSync(path)) rmSync(path)
+  }
+
+  private requireSystem(id: string): System {
+    const item = this.state.systems.find((s) => s.id === id)
+    if (!item) throw new Error('系统不存在')
+    return item
+  }
+
+  private requireDistrict(id: string): District {
+    const item = this.state.districts.find((d) => d.id === id)
+    if (!item) throw new Error('区县不存在')
+    return item
+  }
+
+  private requireUser(id: string): DbUser {
+    const item = this.state.users.find((u) => u.id === id)
+    if (!item) throw new Error('用户不存在')
+    return item
+  }
+
+  private requireScript(id: string): Script {
+    const item = this.state.scripts.find((s) => s.id === id)
+    if (!item) throw new Error('脚本不存在')
+    return item
+  }
+
+  private assertWritable(item: Script): void {
+    if (item.archived) throw new Error('脚本已归档，解锁后才能修改')
+  }
+}

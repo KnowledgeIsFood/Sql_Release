@@ -1,0 +1,97 @@
+export type ScriptKind = 'incremental' | 'init'
+export type ReleaseMode = 'range' | 'full' | 'init'
+
+export interface System {
+  id: string
+  name: string
+  remark: string
+  createdAt: string
+}
+
+export interface District {
+  id: string
+  systemId: string
+  name: string
+  code: string
+  createdAt: string
+}
+
+export interface DbUser {
+  id: string
+  systemId: string
+  districtId: string
+  name: string
+  dbName: string
+  remark: string
+  createdAt: string
+}
+
+export interface Script {
+  id: string
+  systemId: string
+  districtId: string
+  userId: string
+  title: string
+  kind: ScriptKind
+  remark: string
+  recordedAt: string
+  archived?: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReleaseFile {
+  userId: string
+  userName: string
+  districtName: string
+  dbName: string
+  fileName: string
+  scriptIds: string[]
+  scriptTitles: string[]
+}
+
+export interface Release {
+  id: string
+  systemId: string
+  systemName: string
+  districtId: string | null
+  name: string
+  mode: ReleaseMode
+  rangeFrom?: string
+  rangeTo?: string
+  releasedAt: string
+  exportPath: string
+  files: ReleaseFile[]
+  remark: string
+}
+
+export interface AppState {
+  systems: System[]
+  districts: District[]
+  users: DbUser[]
+  scripts: Script[]
+  releases: Release[]
+}
+
+export interface AppConfig {
+  dataDir: string
+}
+
+export interface ReleaseParams {
+  systemId: string
+  districtId?: string | null
+  name: string
+  mode: ReleaseMode
+  rangeFrom?: string
+  rangeTo?: string
+  releasedAt: string
+  exportPath?: string
+  remark?: string
+  scriptIds?: string[]
+}
+
+export interface ReleasePreview {
+  files: ReleaseFile[]
+  scriptCount: number
+  warnings: string[]
+}
