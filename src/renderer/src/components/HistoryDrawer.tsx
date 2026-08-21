@@ -6,7 +6,8 @@ import {
   formatStamp,
   previewSql,
   scriptAppliesToDistrict,
-  shareLabel
+  shareLabel,
+  sortDistricts
 } from '@shared/release'
 import { sqlClass, tokenizeSql } from '../lib/sqlHighlight'
 import { formatSlashDate } from '../lib/time'
@@ -51,7 +52,7 @@ export function HistoryDrawer({
   const [contents, setContents] = useState<Record<string, string>>({})
 
   const systemDistricts = useMemo(
-    () => state.districts.filter((item) => !systemId || item.systemId === systemId),
+    () => sortDistricts(state.districts.filter((item) => !systemId || item.systemId === systemId)),
     [state.districts, systemId]
   )
   const releases = useMemo(

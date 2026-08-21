@@ -9,10 +9,13 @@ import { Empty, LockIcon, Modal, Segmented, Toast } from './components/ui'
 import { errorMessage, formatShort, fromDateTimeInput, toDateTimeInput } from './lib/time'
 import {
   buildScriptReleaseIndex,
+  isAllDistrict,
   resolveUserForDistrict,
   scriptAppliesToDistrict,
   scriptShare,
-  shareLabel
+  selectedShareDistrictIds,
+  shareLabel,
+  sortDistricts
 } from '@shared/release'
 
 const EMPTY: AppState = { systems: [], districts: [], users: [], scripts: [], releases: [] }
@@ -63,7 +66,7 @@ export default function App() {
   }, [])
 
   const districts = useMemo(
-    () => state.districts.filter((d) => d.systemId === systemId),
+    () => sortDistricts(state.districts.filter((d) => d.systemId === systemId)),
     [state.districts, systemId]
   )
   const users = useMemo(
@@ -266,8 +269,11 @@ export default function App() {
                         setUserId(null)
                         setScriptId(null)
                       }}
-                      onDoubleClick={() => openDialog('rename-district', { name: item.name, extra: item.code })}
-                      title="双击编辑"
+                      onDoubleClick={() => {
+                        if (isAllDistrict(item)) return
+                        openDialog('rename-district', { name: item.name, extra: item.code })
+                      }}
+                      title={isAllDistrict(item) ? '系统默认区县' : '双击编辑'}
                     >
                       {item.name}
                     </button>
@@ -631,7 +637,7 @@ function Editor({
       recordedAt: toDateTimeInput(script.recordedAt),
       content: '',
       share: scriptShare(script),
-      shareDistrictIds: script.shareDistrictIds ?? []
+      shareDistrictIds: selectedShareDistrictIds(script)
     }
     draft.current = next
     setTitle(next.title)
@@ -761,8 +767,11 @@ function Editor({
           value={share}
           disabled={!ready || locked}
           onChange={(value) => {
+            const nextIds =
+              value === 'selected' ? selectedShareDistrictIds({ ...script, share: value, shareDistrictIds }) : shareDistrictIds
             setShare(value)
-            schedule({ share: value })
+            if (value === 'selected') setShareDistrictIds(nextIds)
+            schedule({ share: value, shareDistrictIds: nextIds })
           }}
           options={[
             { value: 'current', label: '仅当前区县' },
@@ -785,9 +794,11 @@ function Editor({
                     disabled={!ready || locked}
                     checked={checked}
                     onChange={() => {
-                      const next = checked
+                      const originId = script.districtId
+                      let next = checked
                         ? shareDistrictIds.filter((id) => id !== item.id)
                         : [...shareDistrictIds, item.id]
+                      if (!next.length) next = [originId]
                       setShareDistrictIds(next)
                       schedule({ shareDistrictIds: next })
                     }}

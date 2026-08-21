@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { AppState, ReleaseMode, ReleaseParams, ReleasePreview } from '@shared/types'
-import { MODE_LABEL, buildDistrictReleaseIndex, previewSql, selectScripts, shareLabel } from '@shared/release'
+import { MODE_LABEL, buildDistrictReleaseIndex, previewSql, selectScripts, shareLabel, sortDistricts } from '@shared/release'
 import { daysAgoDate, errorMessage, formatShort, fromDateTimeInput, toDateTimeInput, todayDate } from '../lib/time'
 import { LockIcon, Modal } from './ui'
 
@@ -103,7 +103,7 @@ export function ReleaseDialog({
 
   const users = useMemo(() => new Map(state.users.map((item) => [item.id, item])), [state.users])
   const systemDistricts = useMemo(
-    () => state.districts.filter((item) => item.systemId === systemId),
+    () => sortDistricts(state.districts.filter((item) => item.systemId === systemId)),
     [state.districts, systemId]
   )
   const districtIndex = useMemo(

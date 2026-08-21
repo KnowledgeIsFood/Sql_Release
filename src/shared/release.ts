@@ -102,6 +102,27 @@ export function formatStamp(iso: string, pattern: 'date' | 'file' | 'folder' | '
   return `${y}-${m}-${day} ${hh}:${mm}`
 }
 
+export const ALL_DISTRICT_NAME = '全部区县'
+export const ALL_DISTRICT_CODE = '__all__'
+
+export function isAllDistrict(district: District): boolean {
+  return district.code === ALL_DISTRICT_CODE || district.name === ALL_DISTRICT_NAME
+}
+
+export function sortDistricts(list: District[]): District[] {
+  return [...list].sort((a, b) => {
+    const av = isAllDistrict(a) ? 0 : 1
+    const bv = isAllDistrict(b) ? 0 : 1
+    if (av !== bv) return av - bv
+    return a.createdAt.localeCompare(b.createdAt)
+  })
+}
+
+export function selectedShareDistrictIds(script: Pick<Script, 'districtId' | 'share' | 'shareDistrictIds'>): string[] {
+  const ids = script.shareDistrictIds ?? []
+  return ids.length ? ids : [script.districtId]
+}
+
 export function scriptShare(script: Script): ScriptShare {
   return script.share || 'current'
 }
@@ -109,7 +130,7 @@ export function scriptShare(script: Script): ScriptShare {
 export function scriptAppliesToDistrict(script: Script, districtId: string): boolean {
   const share = scriptShare(script)
   if (share === 'all') return true
-  if (share === 'selected') return (script.shareDistrictIds ?? []).includes(districtId)
+  if (share === 'selected') return selectedShareDistrictIds(script).includes(districtId)
   return script.districtId === districtId
 }
 
@@ -118,9 +139,8 @@ export function targetDistrictIds(script: Script, districts: District[]): string
   const share = scriptShare(script)
   if (share === 'all') return inSystem.map((item) => item.id)
   if (share === 'selected') {
-    const allow = new Set(script.shareDistrictIds ?? [])
-    const ids = inSystem.filter((item) => allow.has(item.id)).map((item) => item.id)
-    return ids.length ? ids : [script.districtId]
+    const allow = new Set(selectedShareDistrictIds(script))
+    return inSystem.filter((item) => allow.has(item.id)).map((item) => item.id)
   }
   return [script.districtId]
 }
@@ -137,7 +157,7 @@ export function shareLabel(script: Script, districts: District[]): string {
   const share = scriptShare(script)
   if (share === 'all') return '全部区县'
   if (share === 'selected') {
-    const names = (script.shareDistrictIds ?? [])
+    const names = selectedShareDistrictIds(script)
       .map((id) => districts.find((item) => item.id === id)?.name)
       .filter(Boolean)
     return names.length ? names.join('、') : '指定区县'

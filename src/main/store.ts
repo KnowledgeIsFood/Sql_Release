@@ -22,10 +22,13 @@ import type {
   System
 } from '@shared/types'
 import {
+  ALL_DISTRICT_CODE,
+  ALL_DISTRICT_NAME,
   buildMergedSql,
   buildReleaseFiles,
   collectShareWarnings,
   formatStamp,
+  isAllDistrict,
   safeFileName,
   selectScripts,
   uniqueSqlFileName
@@ -57,6 +60,7 @@ export class Store {
     this.config = this.readConfig()
     this.ensureDirs()
     this.state = this.readMeta()
+    this.ensureDefaultDistricts()
   }
 
   getConfig(): AppConfig {
@@ -64,6 +68,7 @@ export class Store {
   }
 
   getState(): AppState {
+    this.ensureDefaultDistricts()
     return structuredClone(this.state)
   }
 
@@ -84,6 +89,7 @@ export class Store {
     this.writeJson(this.configPath, this.config)
     this.ensureDirs()
     this.state = this.readMeta()
+    this.ensureDefaultDistricts()
     return this.getConfig()
   }
 
@@ -116,6 +122,13 @@ export class Store {
       createdAt: nowIso()
     }
     this.state.systems.push(item)
+    this.state.districts.push({
+      id: id(),
+      systemId: item.id,
+      name: ALL_DISTRICT_NAME,
+      code: ALL_DISTRICT_CODE,
+      createdAt: nowIso()
+    })
     this.saveMeta()
     return item
   }
@@ -145,6 +158,12 @@ export class Store {
     this.requireSystem(input.systemId)
     const name = input.name.trim()
     if (!name) throw new Error('请填写区县名称')
+    if (
+      (name === ALL_DISTRICT_NAME || input.code?.trim() === ALL_DISTRICT_CODE) &&
+      this.state.districts.some((d) => d.systemId === input.systemId && isAllDistrict(d))
+    ) {
+      throw new Error('该系统已有「全部区县」')
+    }
     const item: District = {
       id: id(),
       systemId: input.systemId,
@@ -162,12 +181,14 @@ export class Store {
     const name = input.name.trim()
     if (!name) throw new Error('请填写区县名称')
     item.name = name
-    item.code = input.code?.trim() ?? ''
+    if (!isAllDistrict(item)) item.code = input.code?.trim() ?? ''
     this.saveMeta()
     return item
   }
 
   deleteDistrict(districtId: string): void {
+    const district = this.requireDistrict(districtId)
+    if (isAllDistrict(district)) throw new Error('系统默认的「全部区县」不能删除')
     const scripts = this.state.scripts.filter((s) => s.districtId === districtId)
     if (this.state.users.some((u) => u.districtId === districtId) || scripts.length) {
       throw new Error('该区县下还有用户或脚本，请先删除后再试')
@@ -278,7 +299,12 @@ export class Store {
     if (input.recordedAt) item.recordedAt = input.recordedAt
     if (input.share) {
       item.share = input.share
-      item.shareDistrictIds = input.share === 'selected' ? input.shareDistrictIds ?? [] : []
+      item.shareDistrictIds =
+        input.share === 'selected'
+          ? input.shareDistrictIds?.length
+            ? input.shareDistrictIds
+            : [item.districtId]
+          : []
     }
     item.updatedAt = nowIso()
     this.saveMeta()
@@ -455,6 +481,31 @@ export class Store {
     mkdirSync(this.config.dataDir, { recursive: true })
     mkdirSync(join(this.config.dataDir, 'scripts'), { recursive: true })
     mkdirSync(join(this.config.dataDir, 'exports'), { recursive: true })
+  }
+
+  private ensureDefaultDistricts(): void {
+    let changed = false
+    for (const system of this.state.systems) {
+      const existing = this.state.districts.find(
+        (item) => item.systemId === system.id && isAllDistrict(item)
+      )
+      if (existing) {
+        if (existing.code !== ALL_DISTRICT_CODE) {
+          existing.code = ALL_DISTRICT_CODE
+          changed = true
+        }
+        continue
+      }
+      this.state.districts.unshift({
+        id: id(),
+        systemId: system.id,
+        name: ALL_DISTRICT_NAME,
+        code: ALL_DISTRICT_CODE,
+        createdAt: nowIso()
+      })
+      changed = true
+    }
+    if (changed) this.saveMeta()
   }
 
   private metaPath(): string {
