@@ -1,7 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import type { AppState, ReleaseMode, ReleaseParams, ReleasePreview } from '@shared/types'
-import { MODE_LABEL, buildDistrictReleaseIndex, previewSql, selectScripts, shareLabel, sortDistricts } from '@shared/release'
+import {
+  MODE_LABEL,
+  buildDistrictReleaseIndex,
+  isAllDistrict,
+  previewSql,
+  releaseScopeDistrictId,
+  selectScripts,
+  shareLabel,
+  scriptIsUnreleased,
+  sortDistricts,
+  systemDbName
+} from '@shared/release'
 import { daysAgoDate, errorMessage, formatShort, fromDateTimeInput, toDateTimeInput, todayDate } from '../lib/time'
+import { HighlightedSql } from './HighlightedSql'
 import { LockIcon, Modal } from './ui'
 
 export function ReleaseDialog({
@@ -10,7 +22,6 @@ export function ReleaseDialog({
   systemId,
   systemName,
   districtId,
-  districtName,
   onClose,
   onDone,
   onToast
@@ -20,14 +31,13 @@ export function ReleaseDialog({
   systemId: string
   systemName: string
   districtId: string | null
-  districtName: string
   onClose: () => void
   onDone: () => void
   onToast: (msg: string) => void
 }) {
   const [name, setName] = useState('')
   const [mode, setMode] = useState<ReleaseMode>('range')
-  const [scopeDistrict, setScopeDistrict] = useState(Boolean(districtId))
+  const [scopeId, setScopeId] = useState(districtId ?? '')
   const [rangeFrom, setRangeFrom] = useState(daysAgoDate(30))
   const [rangeTo, setRangeTo] = useState(todayDate())
   const [releasedAt, setReleasedAt] = useState(toDateTimeInput(new Date().toISOString()))
@@ -37,17 +47,34 @@ export function ReleaseDialog({
   const [preview, setPreview] = useState<ReleasePreview | null>(null)
   const [busy, setBusy] = useState(false)
   const [contents, setContents] = useState<Record<string, string>>({})
+  const [detailId, setDetailId] = useState<string | null>(null)
+
+  const systemDistricts = useMemo(
+    () => sortDistricts(state.districts.filter((item) => item.systemId === systemId)),
+    [state.districts, systemId]
+  )
+  const allDistrictId = systemDistricts.find((item) => isAllDistrict(item))?.id ?? ''
+  const effectiveDistrictId = releaseScopeDistrictId(scopeId || null, systemDistricts)
+  const districtIndex = useMemo(
+    () =>
+      buildDistrictReleaseIndex(
+        state.releases.filter((item) => item.systemId === systemId),
+        state.users,
+        state.districts
+      ),
+    [state.releases, state.users, state.districts, systemId]
+  )
 
   const candidates = useMemo(
     () =>
       selectScripts(state, {
         systemId,
-        districtId: scopeDistrict ? districtId : null,
+        districtId: effectiveDistrictId,
         mode,
         rangeFrom: mode === 'range' ? rangeFrom : undefined,
         rangeTo: mode === 'range' ? rangeTo : undefined
       }),
-    [state, systemId, districtId, scopeDistrict, mode, rangeFrom, rangeTo]
+    [state, systemId, effectiveDistrictId, mode, rangeFrom, rangeTo]
   )
 
   const candidateKey = candidates.map((item) => item.id).join(',')
@@ -55,7 +82,7 @@ export function ReleaseDialog({
   const params: ReleaseParams = useMemo(
     () => ({
       systemId,
-      districtId: scopeDistrict ? districtId : null,
+      districtId: effectiveDistrictId,
       name,
       mode,
       rangeFrom: mode === 'range' ? rangeFrom : undefined,
@@ -65,25 +92,32 @@ export function ReleaseDialog({
       remark,
       scriptIds: selectedIds
     }),
-    [systemId, districtId, scopeDistrict, name, mode, rangeFrom, rangeTo, releasedAt, exportPath, remark, selectedIds]
+    [systemId, effectiveDistrictId, name, mode, rangeFrom, rangeTo, releasedAt, exportPath, remark, selectedIds]
   )
 
   useEffect(() => {
     if (!open) return
     setName(`${systemName} ${todayDate().replace(/-/g, '')} 上线`)
     setMode('range')
-    setScopeDistrict(Boolean(districtId))
+    setScopeId(districtId ?? allDistrictId)
     setRangeFrom(daysAgoDate(30))
     setRangeTo(todayDate())
     setReleasedAt(toDateTimeInput(new Date().toISOString()))
     setExportPath('')
     setRemark('')
-  }, [open, systemName, districtId])
+    setDetailId(null)
+  }, [open, systemName, districtId, allDistrictId])
 
   useEffect(() => {
     if (!open) return
-    setSelectedIds(candidates.map((item) => item.id))
-  }, [open, candidateKey])
+    setSelectedIds(
+      candidates
+        .filter((item) =>
+          scriptIsUnreleased(item, effectiveDistrictId, systemDistricts, districtIndex.get(item.id) ?? new Set())
+        )
+        .map((item) => item.id)
+    )
+  }, [open, candidateKey, effectiveDistrictId, candidates, systemDistricts, districtIndex])
 
   useEffect(() => {
     if (!open) return
@@ -102,19 +136,6 @@ export function ReleaseDialog({
   }, [open, params])
 
   const users = useMemo(() => new Map(state.users.map((item) => [item.id, item])), [state.users])
-  const systemDistricts = useMemo(
-    () => sortDistricts(state.districts.filter((item) => item.systemId === systemId)),
-    [state.districts, systemId]
-  )
-  const districtIndex = useMemo(
-    () =>
-      buildDistrictReleaseIndex(
-        state.releases.filter((item) => item.systemId === systemId),
-        state.users,
-        state.districts
-      ),
-    [state.releases, state.users, state.districts, systemId]
-  )
 
   useEffect(() => {
     if (!open) return
@@ -174,7 +195,7 @@ export function ReleaseDialog({
       onClose={onClose}
       xl
       title="上线发包"
-      subtitle="先按范围筛出脚本，再勾选本次要导出的条目。列表展示 SQL 摘要和各区县是否已上线。"
+      subtitle="按区县范围筛出脚本，默认勾选尚未上线的条目。切换范围后脚本列表会跟着变。"
     >
       <div className="grid grid-cols-2 gap-4">
         <label className="col-span-2">
@@ -187,14 +208,12 @@ export function ReleaseDialog({
         </label>
         <label>
           <span className="label">范围</span>
-          <select
-            className="field"
-            value={scopeDistrict ? 'district' : 'system'}
-            onChange={(e) => setScopeDistrict(e.target.value === 'district')}
-            disabled={!districtId}
-          >
-            <option value="system">整个系统</option>
-            <option value="district">{districtName ? `仅 ${districtName}` : '当前区县'}</option>
+          <select className="field" value={scopeId} onChange={(e) => setScopeId(e.target.value)}>
+            {systemDistricts.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
           </select>
         </label>
         <div className="col-span-2">
@@ -232,7 +251,7 @@ export function ReleaseDialog({
         <div className="col-span-2">
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[12px] text-mute">
-              选择脚本 · 已选 {selectedIds.length}/{candidates.length}
+              选择脚本 · 已选 {selectedIds.length}/{candidates.length} · 默认勾选未上线
             </span>
             <div className="flex gap-2">
               <button className="btn-ghost px-2 py-0.5 text-[12px]" type="button" onClick={() => setSelectedIds(candidates.map((item) => item.id))}>
@@ -243,15 +262,16 @@ export function ReleaseDialog({
               </button>
             </div>
           </div>
-          <div className="max-h-64 overflow-auto rounded-xl border border-line bg-white">
+          <div className="max-h-[420px] overflow-auto rounded-xl border border-line bg-white">
             <table className="ledger">
               <thead>
                 <tr>
-                  <th className="w-[40px]"></th>
+                  <th className="check-cell"></th>
                   <th className="w-[88px]">日期</th>
                   <th className="w-[160px]">标题</th>
                   <th>SQL 摘要</th>
-                  <th className="w-[110px]">用户 / 库</th>
+                  <th className="w-[64px]"></th>
+                  <th className="w-[110px]">库名</th>
                   {systemDistricts.map((item) => (
                     <th key={item.id} className="cell-dist">
                       {item.name}
@@ -265,47 +285,78 @@ export function ReleaseDialog({
                   const checked = selectedIds.includes(item.id)
                   const released = districtIndex.get(item.id) ?? new Set<string>()
                   const sql = contents[item.id]
+                  const detailOpen = detailId === item.id
                   return (
-                    <tr key={item.id} className={checked ? 'is-open' : ''} onClick={() => toggle(item.id)}>
-                      <td className="text-center" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          className="accent-[#3d5c51]"
-                          checked={checked}
-                          onChange={() => toggle(item.id)}
-                        />
-                      </td>
-                      <td>{formatShort(item.recordedAt)}</td>
-                      <td>
-                        <div className="flex items-center gap-1">
-                          {item.archived ? <LockIcon className="h-3 w-3" /> : null}
-                          <span className="font-medium">{item.title}</span>
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-mute">
-                          {item.kind === 'init' ? '初始化' : '增量'} · {shareLabel(item, systemDistricts)}
-                        </div>
-                      </td>
-                      <td>
-                        <pre className="ledger-sql">{sql === undefined ? '读取中…' : previewSql(sql, 4)}</pre>
-                      </td>
-                      <td>
-                        <div>{user?.name || '-'}</div>
-                        <div className="font-mono text-[11px] text-mute">{user?.dbName}</div>
-                      </td>
-                      {systemDistricts.map((district) => {
-                        const on = released.has(district.id)
-                        return (
-                          <td key={district.id} className={`cell-dist ${on ? 'cell-on' : 'cell-off'}`}>
-                            {on ? '已上线' : ''}
+                    <Fragment key={item.id}>
+                      <tr className={checked || detailOpen ? 'is-open' : ''} onClick={() => toggle(item.id)}>
+                        <td className="check-cell">
+                          <label className={`check-hit ${checked ? 'is-on' : ''}`} onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggle(item.id)}
+                            />
+                            <span className="check-box" aria-hidden />
+                          </label>
+                        </td>
+                        <td>{formatShort(item.recordedAt)}</td>
+                        <td>
+                          <div className="flex items-center gap-1">
+                            {item.archived ? <LockIcon className="h-3 w-3" /> : null}
+                            <span className="font-medium">{item.title}</span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-mute">
+                            {item.kind === 'init' ? '初始化' : '增量'} · {shareLabel(item, systemDistricts)}
+                          </div>
+                        </td>
+                        <td>
+                          <pre className="ledger-sql">{sql === undefined ? '读取中…' : previewSql(sql, 4)}</pre>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn-ghost px-2 py-0.5 text-[12px]"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setDetailId(detailOpen ? null : item.id)
+                            }}
+                          >
+                            {detailOpen ? '收起' : '详情'}
+                          </button>
+                        </td>
+                        <td>
+                          <div className="font-mono text-[12px]">
+                            {systemDbName(state.systems.find((sys) => sys.id === systemId), user?.dbName)}
+                          </div>
+                        </td>
+                        {systemDistricts.map((district) => {
+                          const on = released.has(district.id)
+                          return (
+                            <td key={district.id} className={`cell-dist ${on ? 'cell-on' : 'cell-off'}`}>
+                              {on ? '已上线' : ''}
+                            </td>
+                          )
+                        })}
+                      </tr>
+                      {detailOpen ? (
+                        <tr
+                          className="ledger-detail is-toggle"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setDetailId(null)
+                          }}
+                        >
+                          <td colSpan={6 + systemDistricts.length}>
+                            <HighlightedSql value={sql || ''} />
                           </td>
-                        )
-                      })}
-                    </tr>
+                        </tr>
+                      ) : null}
+                    </Fragment>
                   )
                 })}
                 {candidates.length === 0 ? (
                   <tr>
-                    <td colSpan={5 + systemDistricts.length} className="py-8 text-center text-mute">
+                    <td colSpan={6 + systemDistricts.length} className="py-8 text-center text-mute">
                       当前条件下没有可选择的脚本
                     </td>
                   </tr>
@@ -345,7 +396,7 @@ export function ReleaseDialog({
               <div>
                 <div className="font-mono text-[12px]">{file.fileName}</div>
                 <div className="mt-0.5 text-mute">
-                  {file.districtName} · {file.userName} · {file.scriptIds.length} 条
+                  {file.districtName} · {file.dbName} · {file.scriptIds.length} 条
                 </div>
               </div>
             </div>

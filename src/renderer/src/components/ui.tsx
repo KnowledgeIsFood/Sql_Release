@@ -1,4 +1,4 @@
-import { ReactNode } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 
 export function Modal({
   open,
@@ -17,18 +17,38 @@ export function Modal({
   wide?: boolean
   xl?: boolean
 }) {
-  if (!open) return null
+  const [shown, setShown] = useState(open)
+  const [entered, setEntered] = useState(false)
+
+  useEffect(() => {
+    if (open) {
+      setShown(true)
+      let inner = 0
+      const outer = window.requestAnimationFrame(() => {
+        inner = window.requestAnimationFrame(() => setEntered(true))
+      })
+      return () => {
+        window.cancelAnimationFrame(outer)
+        window.cancelAnimationFrame(inner)
+      }
+    }
+    setEntered(false)
+    const timer = window.setTimeout(() => setShown(false), 240)
+    return () => window.clearTimeout(timer)
+  }, [open])
+
+  if (!shown) return null
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-      <button className="absolute inset-0 bg-[#1c1b18]/35" onClick={onClose} aria-label="关闭" />
+    <div className={`modal-root ${entered ? 'is-open' : ''}`}>
+      <button className="modal-mask" onClick={onClose} aria-label="关闭" />
       <div
-        className={`relative max-h-[88vh] overflow-auto rounded-2xl bg-sheet p-6 shadow-card ${
+        className={`modal-panel relative max-h-[88vh] overflow-auto rounded-2xl bg-sheet p-6 shadow-card ${
           xl ? 'w-[980px]' : wide ? 'w-[780px]' : 'w-[440px]'
         }`}
       >
         <div className="mb-5">
           <h2 className="font-serif text-[22px] leading-none">{title}</h2>
-          {subtitle ? <p className="mt-2 text-[13px] text-mute">{subtitle}</p> : null}
+          {subtitle ? <p className="mt-2 text-[13px] leading-5 text-mute">{subtitle}</p> : null}
         </div>
         {children}
       </div>
@@ -107,6 +127,43 @@ export function LockIcon({ className = 'h-3.5 w-3.5' }: { className?: string }) 
     >
       <rect x="5" y="11" width="14" height="10" rx="2" />
       <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </svg>
+  )
+}
+
+export function ChevronIcon({ dir }: { dir: 'left' | 'right' }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d={dir === 'left' ? 'M10 3.5 5.5 8 10 12.5' : 'M6 3.5 10.5 8 6 12.5'}
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+export function HistoryIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <circle cx="8" cy="8" r="5.25" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M8 5.25V8.1L10 9.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function GearIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M8 2.4v1.3M8 12.3v1.3M2.4 8h1.3M12.3 8h1.3M4.05 4.05l.92.92M11.03 11.03l.92.92M4.05 11.95l.92-.92M11.03 4.97l.92-.92"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
     </svg>
   )
 }

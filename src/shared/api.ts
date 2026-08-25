@@ -16,21 +16,23 @@ export interface DesktopApi {
   resetDataDir: () => Promise<AppConfig>
   chooseExportDir: () => Promise<string | null>
   openPath: (path: string) => Promise<void>
-  createSystem: (payload: { name: string; remark?: string }) => Promise<unknown>
-  updateSystem: (payload: { id: string; name: string; remark?: string }) => Promise<unknown>
+  createSystem: (payload: { name: string; dbName: string; remark?: string }) => Promise<unknown>
+  updateSystem: (payload: { id: string; name: string; dbName: string; remark?: string }) => Promise<unknown>
   deleteSystem: (id: string) => Promise<unknown>
+  reorderSystems: (ids: string[]) => Promise<unknown>
+  reorderScripts: (ids: string[]) => Promise<unknown>
   createDistrict: (payload: { systemId: string; name: string; code?: string }) => Promise<unknown>
   updateDistrict: (payload: { id: string; name: string; code?: string }) => Promise<unknown>
   deleteDistrict: (id: string) => Promise<unknown>
+  ensureDefaultUser: (payload: { systemId: string; districtId: string }) => Promise<{ id: string; name?: string; dbName?: string; remark?: string }>
   createUser: (payload: {
     systemId: string
     districtId: string
     name: string
     dbName: string
     remark?: string
-  }) => Promise<unknown>
-  updateUser: (payload: { id: string; name: string; dbName: string; remark?: string }) => Promise<unknown>
-  deleteUser: (id: string) => Promise<unknown>
+  }) => Promise<{ id: string }>
+  updateUser: (payload: { id: string; name: string; dbName?: string; remark?: string }) => Promise<unknown>
   createScript: (payload: {
     userId: string
     title: string

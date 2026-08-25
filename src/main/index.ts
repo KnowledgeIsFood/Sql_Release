@@ -65,31 +65,38 @@ app.whenReady().then(() => {
       case 'openPath':
         return store.openPath(payload as string)
       case 'createSystem':
-        return store.createSystem(payload as { name: string; remark?: string })
+        return store.createSystem(payload as { name: string; dbName?: string; remark?: string })
       case 'updateSystem':
-        return store.updateSystem(payload as { id: string; name: string; remark?: string })
+        return store.updateSystem(payload as { id: string; name: string; dbName?: string; remark?: string })
       case 'deleteSystem':
         return store.deleteSystem(payload as string)
+      case 'reorderSystems':
+        return store.reorderSystems(payload as string[])
+      case 'reorderScripts':
+        return store.reorderScripts(payload as string[])
       case 'createDistrict':
         return store.createDistrict(payload as { systemId: string; name: string; code?: string })
       case 'updateDistrict':
         return store.updateDistrict(payload as { id: string; name: string; code?: string })
       case 'deleteDistrict':
         return store.deleteDistrict(payload as string)
+      case 'ensureDefaultUser':
+        return store.ensureDefaultUser(
+          (payload as { systemId: string; districtId: string }).systemId,
+          (payload as { systemId: string; districtId: string }).districtId
+        )
       case 'createUser':
         return store.createUser(
           payload as {
             systemId: string
             districtId: string
             name: string
-            dbName: string
+            dbName?: string
             remark?: string
           }
         )
       case 'updateUser':
-        return store.updateUser(payload as { id: string; name: string; dbName: string; remark?: string })
-      case 'deleteUser':
-        return store.deleteUser(payload as string)
+        return store.updateUser(payload as { id: string; name: string; dbName?: string; remark?: string })
       case 'createScript':
         return store.createScript(
           payload as {

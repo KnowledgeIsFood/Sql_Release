@@ -8,7 +8,8 @@ import type {
   ReleaseParams,
   Script,
   ScriptKind,
-  ScriptShare
+  ScriptShare,
+  System
 } from './types'
 
 export const MODE_LABEL: Record<ReleaseMode, string> = {
@@ -89,6 +90,26 @@ export function uniqueSqlFileName(
   return name
 }
 
+/** 库名_yyyyMMdd，同一天已有则追加 _1、_2… */
+export function nextDatedDbTitle(dbName: string, existingTitles: string[], at = new Date()): string {
+  const stamp = formatStamp(at.toISOString(), 'file')
+  const base = `${safeFileName(dbName)}_${stamp}`
+  const used = new Set(existingTitles.map((item) => item.trim().toLowerCase()))
+  if (!used.has(base.toLowerCase())) return base
+  let index = 1
+  while (used.has(`${base}_${index}`.toLowerCase())) index++
+  return `${base}_${index}`
+}
+
+export function isDatedDbTitle(title: string, dbName: string): boolean {
+  const base = safeFileName(dbName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^${base}_\\d{8}(_\\d+)?$`, 'i').test(title.trim())
+}
+
+export function systemDbName(system?: Pick<System, 'name' | 'dbName'> | null, fallback = ''): string {
+  return system?.dbName?.trim() || fallback.trim() || system?.name?.trim() || 'db'
+}
+
 export function formatStamp(iso: string, pattern: 'date' | 'file' | 'folder' | 'display' = 'date'): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
@@ -109,6 +130,26 @@ export function isAllDistrict(district: District): boolean {
   return district.code === ALL_DISTRICT_CODE || district.name === ALL_DISTRICT_NAME
 }
 
+/** 上线范围：全部区县视为整个系统，不按区县过滤。 */
+export function releaseScopeDistrictId(districtId: string | null | undefined, districts: District[]): string | null {
+  if (!districtId) return null
+  const district = districts.find((item) => item.id === districtId)
+  if (!district || isAllDistrict(district)) return null
+  return districtId
+}
+
+export function scriptIsUnreleased(
+  script: Script,
+  scopeDistrictId: string | null,
+  districts: District[],
+  releasedDistrictIds: Set<string>
+): boolean {
+  const targets = targetDistrictIds(script, districts)
+  const scoped = scopeDistrictId ? targets.filter((id) => id === scopeDistrictId) : targets
+  if (!scoped.length) return false
+  return scoped.some((id) => !releasedDistrictIds.has(id))
+}
+
 export function sortDistricts(list: District[]): District[] {
   return [...list].sort((a, b) => {
     const av = isAllDistrict(a) ? 0 : 1
@@ -123,6 +164,81 @@ export function selectedShareDistrictIds(script: Pick<Script, 'districtId' | 'sh
   return ids.length ? ids : [script.districtId]
 }
 
+export function editorDistrictSelection(
+  script: Pick<Script, 'districtId' | 'share' | 'shareDistrictIds'>,
+  districts: District[]
+): string[] {
+  const allDistrict = districts.find((item) => isAllDistrict(item))
+  const realIds = districts.filter((item) => !isAllDistrict(item)).map((item) => item.id)
+  const share = scriptShare(script as Script)
+  if (share === 'all') return allDistrict ? [allDistrict.id] : realIds
+  if (share === 'current') return [script.districtId]
+  return selectedShareDistrictIds(script).filter((id) => realIds.includes(id))
+}
+
+export function shareFromSelection(
+  ids: string[],
+  districts: District[],
+  originId: string
+): { share: ScriptShare; shareDistrictIds: string[] } {
+  const allDistrict = districts.find((item) => isAllDistrict(item))
+  const realIds = districts.filter((item) => !isAllDistrict(item)).map((item) => item.id)
+  if (allDistrict && ids.includes(allDistrict.id)) {
+    return { share: 'all', shareDistrictIds: [] }
+  }
+  const selectedReal = ids.filter((id) => realIds.includes(id))
+  if (!selectedReal.length) {
+    return { share: 'all', shareDistrictIds: [] }
+  }
+  if (selectedReal.length === 1 && selectedReal[0] === originId) {
+    return { share: 'current', shareDistrictIds: [] }
+  }
+  return { share: 'selected', shareDistrictIds: selectedReal }
+}
+
+export function toggleDistrictSelection(
+  districtId: string,
+  currentIds: string[],
+  districts: District[],
+  originId: string
+): { share: ScriptShare; shareDistrictIds: string[]; selectedIds: string[] } {
+  const allDistrict = districts.find((item) => isAllDistrict(item))
+  const realIds = districts.filter((item) => !isAllDistrict(item)).map((item) => item.id)
+  const checked = currentIds.includes(districtId)
+
+  // 已选中的不能再次点击取消
+  if (checked) {
+    const normalized = shareFromSelection(currentIds, districts, originId)
+    return {
+      ...normalized,
+      selectedIds: editorDistrictSelection(
+        { districtId: originId, share: normalized.share, shareDistrictIds: normalized.shareDistrictIds },
+        districts
+      )
+    }
+  }
+
+  let next: string[]
+  if (allDistrict && districtId === allDistrict.id) {
+    next = [allDistrict.id]
+  } else {
+    next = [...currentIds.filter((id) => !allDistrict || id !== allDistrict.id), districtId]
+    // 各个具体区县都选中时，改为只选「全部区县」
+    if (allDistrict && realIds.length > 0 && realIds.every((id) => next.includes(id))) {
+      next = [allDistrict.id]
+    }
+  }
+
+  const normalized = shareFromSelection(next, districts, originId)
+  return {
+    ...normalized,
+    selectedIds: editorDistrictSelection(
+      { districtId: originId, share: normalized.share, shareDistrictIds: normalized.shareDistrictIds },
+      districts
+    )
+  }
+}
+
 export function scriptShare(script: Script): ScriptShare {
   return script.share || 'current'
 }
@@ -135,13 +251,15 @@ export function scriptAppliesToDistrict(script: Script, districtId: string): boo
 }
 
 export function targetDistrictIds(script: Script, districts: District[]): string[] {
-  const inSystem = districts.filter((item) => item.systemId === script.systemId)
+  const inSystem = districts.filter((item) => item.systemId === script.systemId && !isAllDistrict(item))
   const share = scriptShare(script)
   if (share === 'all') return inSystem.map((item) => item.id)
   if (share === 'selected') {
     const allow = new Set(selectedShareDistrictIds(script))
     return inSystem.filter((item) => allow.has(item.id)).map((item) => item.id)
   }
+  const current = districts.find((item) => item.id === script.districtId)
+  if (current && isAllDistrict(current)) return inSystem.map((item) => item.id)
   return [script.districtId]
 }
 
@@ -177,7 +295,8 @@ export function buildReleaseFiles(
   users: DbUser[],
   districts: District[],
   releasedAt: string,
-  scopeDistrictId?: string | null
+  scopeDistrictId?: string | null,
+  dbName?: string
 ): ReleaseFile[] {
   const grouped = new Map<string, Script[]>()
 
@@ -202,13 +321,14 @@ export function buildReleaseFiles(
     const user = users.find((item) => item.id === userId)
     if (!user) continue
     const district = districtMap.get(user.districtId)
-    const fileName = uniqueSqlFileName(`${safeFileName(user.dbName)}_${date}`, usedNames)
+    const fileDbName = systemDbName({ name: user.dbName, dbName: dbName || user.dbName }, user.dbName)
+    const fileName = uniqueSqlFileName(`${safeFileName(fileDbName)}_${date}`, usedNames)
     files.push({
       userId,
       userName: user.name,
       districtId: user.districtId,
       districtName: district?.name ?? '',
-      dbName: user.dbName,
+      dbName: fileDbName,
       fileName,
       scriptIds: list.map((item) => item.id),
       scriptTitles: list.map((item) => item.title)

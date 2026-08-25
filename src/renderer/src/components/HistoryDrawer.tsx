@@ -9,8 +9,8 @@ import {
   shareLabel,
   sortDistricts
 } from '@shared/release'
-import { sqlClass, tokenizeSql } from '../lib/sqlHighlight'
 import { formatSlashDate } from '../lib/time'
+import { HighlightedSql } from './HighlightedSql'
 import { Segmented } from './ui'
 
 type StatusFilter = 'all' | 'pending' | 'released'
@@ -79,6 +79,7 @@ export function HistoryDrawer({
 
   const allRows = useMemo(() => {
     const users = new Map(state.users.map((item) => [item.id, item]))
+    const systems = new Map(state.systems.map((item) => [item.id, item]))
     const selectedIds = new Set(selected?.files.flatMap((file) => file.scriptIds) ?? [])
     const list: LedgerRow[] = []
 
@@ -86,6 +87,7 @@ export function HistoryDrawer({
       if (systemId && script.systemId !== systemId) continue
       if (districtFilter !== 'all' && !scriptAppliesToDistrict(script, districtFilter)) continue
       const user = users.get(script.userId)
+      const sys = systems.get(script.systemId)
       list.push({
         key: script.id,
         scriptId: script.id,
@@ -93,7 +95,7 @@ export function HistoryDrawer({
         recordedAt: script.recordedAt,
         kind: script.kind === 'init' ? '初始化' : '增量',
         userName: user?.name ?? '',
-        dbName: user?.dbName ?? '',
+        dbName: sys?.dbName || user?.dbName || '',
         shareText: shareLabel(script, systemDistricts),
         missing: false,
         inSelected: selectedIds.has(script.id),
@@ -187,7 +189,27 @@ export function HistoryDrawer({
     }
   }, [open, contentStamp, allRows])
 
-  if (!open) return null
+  const [shown, setShown] = useState(open)
+  const [entered, setEntered] = useState(false)
+
+  useEffect(() => {
+    if (open) {
+      setShown(true)
+      let inner = 0
+      const outer = window.requestAnimationFrame(() => {
+        inner = window.requestAnimationFrame(() => setEntered(true))
+      })
+      return () => {
+        window.cancelAnimationFrame(outer)
+        window.cancelAnimationFrame(inner)
+      }
+    }
+    setEntered(false)
+    const timer = window.setTimeout(() => setShown(false), 320)
+    return () => window.clearTimeout(timer)
+  }, [open])
+
+  if (!shown) return null
 
   async function openFolder(item: Release) {
     await window.api.openPath(item.exportPath)
@@ -202,9 +224,9 @@ export function HistoryDrawer({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end">
-      <button className="h-full flex-1 bg-[#1c1b18]/25" onClick={onClose} aria-label="关闭" />
-      <aside className="flex h-full w-[min(1280px,96vw)] flex-col border-l border-line bg-sheet shadow-card">
+    <div className={`drawer-root ${entered ? 'is-open' : ''}`}>
+      <button className="drawer-mask" onClick={onClose} aria-label="关闭" />
+      <aside className="drawer-panel flex h-full w-[min(1280px,96vw)] flex-col border-l border-line bg-sheet shadow-card">
         <div className="flex items-start justify-between px-6 pb-3 pt-5">
           <div>
             <h2 className="font-serif text-[22px]">上线履历</h2>
@@ -284,7 +306,7 @@ export function HistoryDrawer({
           />
           <input
             className="field max-w-[260px] py-1.5"
-            placeholder="搜索标题 / SQL / 用户"
+            placeholder="搜索标题 / SQL / 库名"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -297,7 +319,7 @@ export function HistoryDrawer({
                 <th className="w-[108px]">修改日期</th>
                 <th className="w-[200px]">标题</th>
                 <th>修改内容</th>
-                <th className="w-[120px]">用户 / 库</th>
+                <th className="w-[120px]">库名</th>
                 {systemDistricts.map((item) => (
                   <th key={item.id} className="cell-dist">
                     {item.name}
@@ -324,19 +346,16 @@ export function HistoryDrawer({
                         </div>
                       </td>
                       <td>
-                        <pre className={`ledger-sql ${isOpen ? 'is-open' : ''}`}>
+                        <pre className="ledger-sql">
                           {row.missing
                             ? '脚本已删除，无法查看原文。'
                             : sql === undefined
                               ? '读取中…'
-                              : isOpen
-                                ? sql || '（空脚本）'
-                                : previewSql(sql || '', 4)}
+                              : previewSql(sql || '', 4)}
                         </pre>
                       </td>
                       <td>
-                        <div>{row.userName || '-'}</div>
-                        <div className="font-mono text-[11px] text-mute">{row.dbName}</div>
+                        <div className="font-mono text-[12px]">{row.dbName || '-'}</div>
                       </td>
                       {systemDistricts.map((item) => {
                         const on = row.releasedDistrictIds.has(item.id)
@@ -350,7 +369,6 @@ export function HistoryDrawer({
                     {isOpen ? (
                       <tr className="ledger-detail" key={`${row.key}-detail`}>
                         <td colSpan={colCount}>
-                          <div className="mb-2 text-[12px] text-mute">SQL 详情 · 再次点击该行可收起</div>
                           <HighlightedSql value={row.missing ? '' : sql || ''} />
                         </td>
                       </tr>
@@ -370,18 +388,5 @@ export function HistoryDrawer({
         </div>
       </aside>
     </div>
-  )
-}
-
-function HighlightedSql({ value }: { value: string }) {
-  if (!value) return <p className="text-[12px] text-mute">没有可显示的 SQL。</p>
-  return (
-    <pre className="sql-static">
-      {tokenizeSql(value).map((token, index) => (
-        <span key={index} className={sqlClass(token.type)}>
-          {token.value}
-        </span>
-      ))}
-    </pre>
   )
 }

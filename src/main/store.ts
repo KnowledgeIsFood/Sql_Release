@@ -61,6 +61,8 @@ export class Store {
     this.ensureDirs()
     this.state = this.readMeta()
     this.ensureDefaultDistricts()
+    this.ensureSystemDbNames()
+    this.ensureScriptSortOrders()
   }
 
   getConfig(): AppConfig {
@@ -69,6 +71,8 @@ export class Store {
 
   getState(): AppState {
     this.ensureDefaultDistricts()
+    this.ensureSystemDbNames()
+    this.ensureScriptSortOrders()
     return structuredClone(this.state)
   }
 
@@ -90,6 +94,8 @@ export class Store {
     this.ensureDirs()
     this.state = this.readMeta()
     this.ensureDefaultDistricts()
+    this.ensureSystemDbNames()
+    this.ensureScriptSortOrders()
     return this.getConfig()
   }
 
@@ -112,12 +118,15 @@ export class Store {
     await shell.openPath(target)
   }
 
-  createSystem(input: { name: string; remark?: string }): System {
+  createSystem(input: { name: string; dbName?: string; remark?: string }): System {
     const name = input.name.trim()
+    const dbName = input.dbName?.trim() ?? ''
     if (!name) throw new Error('请填写系统名称')
+    if (!dbName) throw new Error('请填写库名')
     const item: System = {
       id: id(),
       name,
+      dbName,
       remark: input.remark?.trim() ?? '',
       createdAt: nowIso()
     }
@@ -133,14 +142,44 @@ export class Store {
     return item
   }
 
-  updateSystem(input: { id: string; name: string; remark?: string }): System {
+  updateSystem(input: { id: string; name: string; dbName?: string; remark?: string }): System {
     const item = this.requireSystem(input.id)
     const name = input.name.trim()
+    const dbName = (input.dbName ?? item.dbName ?? '').trim()
     if (!name) throw new Error('请填写系统名称')
+    if (!dbName) throw new Error('请填写库名')
     item.name = name
+    item.dbName = dbName
     item.remark = input.remark?.trim() ?? ''
+    for (const user of this.state.users) {
+      if (user.systemId === item.id) user.dbName = dbName
+    }
     this.saveMeta()
     return item
+  }
+
+  reorderSystems(ids: string[]): System[] {
+    const known = new Set(this.state.systems.map((item) => item.id))
+    const unique = [...new Set(ids.filter((id) => known.has(id)))]
+    if (!unique.length) throw new Error('系统顺序无效')
+    const map = new Map(this.state.systems.map((item) => [item.id, item]))
+    const ordered = unique.map((id) => map.get(id)!)
+    const rest = this.state.systems.filter((item) => !unique.includes(item.id))
+    this.state.systems = [...ordered, ...rest]
+    this.saveMeta()
+    return this.state.systems
+  }
+
+  reorderScripts(ids: string[]): void {
+    const known = new Set(this.state.scripts.map((item) => item.id))
+    const unique = [...new Set(ids.filter((id) => known.has(id)))]
+    if (!unique.length) throw new Error('脚本顺序无效')
+    const items = unique.map((id) => this.requireScript(id))
+    const orders = items.map((item) => item.sortOrder).sort((a, b) => a - b)
+    items.forEach((item, index) => {
+      item.sortOrder = orders[index]
+    })
+    this.saveMeta()
   }
 
   deleteSystem(systemId: string): void {
@@ -190,32 +229,52 @@ export class Store {
     const district = this.requireDistrict(districtId)
     if (isAllDistrict(district)) throw new Error('系统默认的「全部区县」不能删除')
     const scripts = this.state.scripts.filter((s) => s.districtId === districtId)
-    if (this.state.users.some((u) => u.districtId === districtId) || scripts.length) {
-      throw new Error('该区县下还有用户或脚本，请先删除后再试')
+    if (scripts.length) {
+      throw new Error('该区县下还有脚本，请先删除后再试')
     }
+    this.state.users = this.state.users.filter((u) => u.districtId !== districtId)
     this.state.districts = this.state.districts.filter((d) => d.id !== districtId)
     this.saveMeta()
+  }
+
+  ensureDefaultUser(systemId: string, districtId: string): DbUser {
+    this.requireSystem(systemId)
+    this.requireDistrict(districtId)
+    const system = this.requireSystem(systemId)
+    const existing = this.state.users.find((item) => item.systemId === systemId && item.districtId === districtId)
+    if (existing) {
+      if (!existing.dbName?.trim() && system.dbName?.trim()) {
+        existing.dbName = system.dbName.trim()
+        this.saveMeta()
+      }
+      return existing
+    }
+    return this.createUser({
+      systemId,
+      districtId,
+      name: system.dbName?.trim() || system.name || '默认',
+      dbName: system.dbName?.trim() || ''
+    })
   }
 
   createUser(input: {
     systemId: string
     districtId: string
     name: string
-    dbName: string
+    dbName?: string
     remark?: string
   }): DbUser {
     this.requireSystem(input.systemId)
     this.requireDistrict(input.districtId)
     const name = input.name.trim()
-    const dbName = input.dbName.trim()
     if (!name) throw new Error('请填写用户名称')
-    if (!dbName) throw new Error('请填写库名')
+    const system = this.requireSystem(input.systemId)
     const item: DbUser = {
       id: id(),
       systemId: input.systemId,
       districtId: input.districtId,
       name,
-      dbName,
+      dbName: input.dbName?.trim() || system.dbName?.trim() || '',
       remark: input.remark?.trim() ?? '',
       createdAt: nowIso()
     }
@@ -224,14 +283,12 @@ export class Store {
     return item
   }
 
-  updateUser(input: { id: string; name: string; dbName: string; remark?: string }): DbUser {
+  updateUser(input: { id: string; name: string; dbName?: string; remark?: string }): DbUser {
     const item = this.requireUser(input.id)
     const name = input.name.trim()
-    const dbName = input.dbName.trim()
     if (!name) throw new Error('请填写用户名称')
-    if (!dbName) throw new Error('请填写库名')
     item.name = name
-    item.dbName = dbName
+    if (typeof input.dbName === 'string') item.dbName = input.dbName.trim()
     item.remark = input.remark?.trim() ?? ''
     this.saveMeta()
     return item
@@ -259,6 +316,8 @@ export class Store {
     const title = input.title.trim()
     if (!title) throw new Error('请填写脚本标题')
     const ts = nowIso()
+    const peers = this.state.scripts.filter((s) => s.systemId === user.systemId)
+    const sortOrder = peers.length ? Math.min(...peers.map((s) => s.sortOrder)) - 1 : 0
     const item: Script = {
       id: id(),
       systemId: user.systemId,
@@ -268,8 +327,9 @@ export class Store {
       kind: input.kind,
       remark: input.remark?.trim() ?? '',
       recordedAt: input.recordedAt || ts,
+      sortOrder,
       archived: false,
-      share: input.share || 'current',
+      share: input.share || 'all',
       shareDistrictIds: input.share === 'selected' ? input.shareDistrictIds ?? [] : [],
       createdAt: ts,
       updatedAt: ts
@@ -372,7 +432,14 @@ export class Store {
     const scripts = selectScripts(this.state, params)
     const users = this.state.users.filter((u) => u.systemId === params.systemId)
     const districts = this.state.districts.filter((d) => d.systemId === params.systemId)
-    const files = buildReleaseFiles(scripts, users, districts, params.releasedAt || nowIso(), params.districtId)
+    const files = buildReleaseFiles(
+      scripts,
+      users,
+      districts,
+      params.releasedAt || nowIso(),
+      params.districtId,
+      system.dbName
+    )
     const warnings = collectShareWarnings(scripts, users, districts, params.districtId)
     if (!files.length) warnings.push('当前条件下没有可导出的脚本')
     return {
@@ -418,7 +485,7 @@ export class Store {
         systemName: system.name,
         districtName: file.districtName || district?.name || '',
         userName: user.name,
-        dbName: user.dbName,
+        dbName: system.dbName || user.dbName,
         releaseName: name,
         mode: params.mode,
         rangeFrom: params.rangeFrom,
@@ -508,6 +575,28 @@ export class Store {
     if (changed) this.saveMeta()
   }
 
+  private ensureSystemDbNames(): void {
+    let changed = false
+    for (const system of this.state.systems) {
+      if (system.dbName?.trim()) continue
+      const fromUser = this.state.users.find((item) => item.systemId === system.id && item.dbName?.trim())
+      system.dbName = fromUser?.dbName?.trim() ?? ''
+      changed = true
+    }
+    if (changed) this.saveMeta()
+  }
+
+  private ensureScriptSortOrders(): void {
+    const missing = this.state.scripts.some((item) => typeof item.sortOrder !== 'number' || Number.isNaN(item.sortOrder))
+    if (!missing) return
+    const ranked = [...this.state.scripts].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+    const order = new Map(ranked.map((item, index) => [item.id, index]))
+    for (const item of this.state.scripts) {
+      item.sortOrder = order.get(item.id) ?? 0
+    }
+    this.saveMeta()
+  }
+
   private metaPath(): string {
     return join(this.config.dataDir, 'meta.json')
   }
@@ -518,10 +607,16 @@ export class Store {
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<AppState>
       return {
-        systems: parsed.systems ?? [],
+        systems: (parsed.systems ?? []).map((item) => ({
+          ...item,
+          dbName: typeof item.dbName === 'string' ? item.dbName : ''
+        })),
         districts: parsed.districts ?? [],
         users: parsed.users ?? [],
-        scripts: parsed.scripts ?? [],
+        scripts: (parsed.scripts ?? []).map((item) => ({
+          ...item,
+          sortOrder: typeof item.sortOrder === 'number' ? item.sortOrder : Number.NaN
+        })),
         releases: parsed.releases ?? []
       }
     } catch {

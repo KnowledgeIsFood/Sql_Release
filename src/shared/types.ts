@@ -5,6 +5,7 @@ export type ScriptShare = 'current' | 'all' | 'selected'
 export interface System {
   id: string
   name: string
+  dbName: string
   remark: string
   createdAt: string
 }
@@ -36,6 +37,7 @@ export interface Script {
   kind: ScriptKind
   remark: string
   recordedAt: string
+  sortOrder: number
   archived?: boolean
   share?: ScriptShare
   shareDistrictIds?: string[]

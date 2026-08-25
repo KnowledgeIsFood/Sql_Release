@@ -1,32 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { AppConfig, AppState, District, Script, ScriptKind, ScriptShare } from '@shared/types'
 import { ContextItem, ContextMenu } from './components/ContextMenu'
 import { HistoryDrawer } from './components/HistoryDrawer'
 import { ReleaseDialog } from './components/ReleaseDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { SqlEditor } from './components/SqlEditor'
-import { Empty, LockIcon, Modal, Segmented, Toast } from './components/ui'
+import { Empty, LockIcon, Modal, Segmented, Toast, ChevronIcon, HistoryIcon, GearIcon } from './components/ui'
 import { errorMessage, formatShort, fromDateTimeInput, toDateTimeInput } from './lib/time'
+import { useHoldReorder } from './lib/holdReorder'
 import {
   buildScriptReleaseIndex,
+  editorDistrictSelection,
   isAllDistrict,
-  resolveUserForDistrict,
+  nextDatedDbTitle,
+  isDatedDbTitle,
   scriptAppliesToDistrict,
   scriptShare,
-  selectedShareDistrictIds,
-  shareLabel,
-  sortDistricts
+  sortDistricts,
+  systemDbName,
+  toggleDistrictSelection
 } from '@shared/release'
 
 const EMPTY: AppState = { systems: [], districts: [], users: [], scripts: [], releases: [] }
+const LIST_WIDTH_KEY = 'sql-release-list-width'
+const SIDEBAR_KEY = 'sql-release-sidebar'
+const LIST_MIN = 220
+const LIST_MAX = 560
 
 type Dialog =
   | { type: 'system' }
   | { type: 'district' }
-  | { type: 'user' }
-  | { type: 'rename-system' }
+  | { type: 'rename-system'; id: string }
   | { type: 'rename-district' }
-  | { type: 'rename-user' }
   | null
 
 export default function App() {
@@ -34,7 +39,6 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [systemId, setSystemId] = useState<string | null>(null)
   const [districtId, setDistrictId] = useState<string | null>(null)
-  const [userId, setUserId] = useState<string | null>(null)
   const [scriptId, setScriptId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [toast, setToast] = useState<string | null>(null)
@@ -44,7 +48,15 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [systemMenu, setSystemMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [scriptMenu, setScriptMenu] = useState<{ x: number; y: number; id: string } | null>(null)
-  const [form, setForm] = useState({ name: '', extra: '', remark: '' })
+  const [form, setForm] = useState({ name: '', extra: '', dbName: '', remark: '' })
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== '0')
+  const [listWidth, setListWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(LIST_WIDTH_KEY))
+    return Number.isFinite(saved) && saved >= LIST_MIN ? Math.min(saved, LIST_MAX) : 300
+  })
+  const [splitting, setSplitting] = useState(false)
+  const systemListRef = useRef<HTMLElement>(null)
+  const scriptListRef = useRef<HTMLElement>(null)
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -69,10 +81,6 @@ export default function App() {
     () => sortDistricts(state.districts.filter((d) => d.systemId === systemId)),
     [state.districts, systemId]
   )
-  const users = useMemo(
-    () => state.users.filter((u) => u.systemId === systemId && (!districtId || u.districtId === districtId)),
-    [state.users, systemId, districtId]
-  )
 
   useEffect(() => {
     if (!districtId && districts[0]) setDistrictId(districts[0].id)
@@ -82,28 +90,82 @@ export default function App() {
   }, [districts, districtId])
 
   useEffect(() => {
-    if (!userId && users[0]) setUserId(users[0].id)
-    if (userId && !users.some((u) => u.id === userId)) setUserId(users[0]?.id ?? null)
-  }, [users, userId])
+    localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? '1' : '0')
+  }, [sidebarOpen])
+
+  useEffect(() => {
+    localStorage.setItem(LIST_WIDTH_KEY, String(listWidth))
+  }, [listWidth])
 
   const scripts = useMemo(() => {
     return state.scripts
       .filter((s) => s.systemId === systemId)
       .filter((s) => !districtId || scriptAppliesToDistrict(s, districtId))
-      .filter((s) => {
-        if (!userId) return true
-        if (s.userId === userId) return true
-        if (!districtId) return false
-        return resolveUserForDistrict(s, districtId, state.users)?.id === userId
-      })
       .filter((s) => !query || s.title.toLowerCase().includes(query.toLowerCase()))
-      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
-  }, [state.scripts, state.users, systemId, districtId, userId, query])
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || b.recordedAt.localeCompare(a.recordedAt))
+  }, [state.scripts, systemId, districtId, query])
 
   const releasedIndex = useMemo(
     () => buildScriptReleaseIndex(state.releases.filter((item) => !systemId || item.systemId === systemId)),
     [state.releases, systemId]
   )
+
+  const systemReorder = useHoldReorder({
+    ids: state.systems.map((item) => item.id),
+    listRef: systemListRef,
+    itemAttr: 'data-system-id',
+    onActivate: (id) => {
+      setSystemId(id)
+      setDistrictId(null)
+      setScriptId(null)
+    },
+    onCommit: async (ids) => {
+      setState((prev) => {
+        const map = new Map(prev.systems.map((item) => [item.id, item]))
+        const ordered = ids.map((id) => map.get(id)).filter(Boolean) as typeof prev.systems
+        const rest = prev.systems.filter((item) => !ids.includes(item.id))
+        return { ...prev, systems: [...ordered, ...rest] }
+      })
+      try {
+        if (typeof window.api.reorderSystems !== 'function') {
+          throw new Error('请完全退出应用后重新启动，排序即可保存')
+        }
+        await window.api.reorderSystems(ids)
+      } catch (err) {
+        showToast(errorMessage(err))
+        await refresh()
+      }
+    }
+  })
+
+  const scriptReorder = useHoldReorder({
+    ids: scripts.map((item) => item.id),
+    listRef: scriptListRef,
+    itemAttr: 'data-script-id',
+    onActivate: (id) => setScriptId(id),
+    onCommit: async (ids) => {
+      setState((prev) => {
+        const current = ids.map((id) => prev.scripts.find((item) => item.id === id)).filter(Boolean) as typeof prev.scripts
+        const orders = current.map((item) => item.sortOrder).sort((a, b) => a - b)
+        const nextOrder = new Map(ids.map((id, index) => [id, orders[index]]))
+        return {
+          ...prev,
+          scripts: prev.scripts.map((item) =>
+            nextOrder.has(item.id) ? { ...item, sortOrder: nextOrder.get(item.id)! } : item
+          )
+        }
+      })
+      try {
+        if (typeof window.api.reorderScripts !== 'function') {
+          throw new Error('请完全退出应用后重新启动，排序即可保存')
+        }
+        await window.api.reorderScripts(ids)
+      } catch (err) {
+        showToast(errorMessage(err))
+        await refresh()
+      }
+    }
+  })
 
   useEffect(() => {
     if (scriptId && !scripts.some((s) => s.id === scriptId)) setScriptId(scripts[0]?.id ?? null)
@@ -112,20 +174,128 @@ export default function App() {
 
   const system = state.systems.find((s) => s.id === systemId) ?? null
   const district = districts.find((d) => d.id === districtId) ?? null
-  const user = users.find((u) => u.id === userId) ?? null
   const script = state.scripts.find((s) => s.id === scriptId) ?? null
 
-  function openDialog(type: Exclude<Dialog, null>['type'], seed?: { name?: string; extra?: string; remark?: string }) {
-    setForm({ name: seed?.name ?? '', extra: seed?.extra ?? '', remark: seed?.remark ?? '' })
-    setDialog({ type })
+  function openDialog(
+    type: Exclude<Dialog, null>['type'],
+    seed?: { id?: string; name?: string; extra?: string; dbName?: string; remark?: string }
+  ) {
+    setForm({
+      name: seed?.name ?? '',
+      extra: seed?.extra ?? '',
+      dbName: seed?.dbName ?? '',
+      remark: seed?.remark ?? ''
+    })
+    if (type === 'rename-system') setDialog({ type, id: seed?.id ?? systemId ?? '' })
+    else setDialog({ type } as Dialog)
+  }
+
+  function patchSystemDbName(systemIdToSave: string, dbName: string) {
+    setState((prev) => ({
+      ...prev,
+      systems: prev.systems.map((item) => (item.id === systemIdToSave ? { ...item, dbName } : item)),
+      users: prev.users.map((item) => (item.systemId === systemIdToSave ? { ...item, dbName } : item))
+    }))
+  }
+
+  async function persistSystemDbName(
+    systemIdToSave: string,
+    dbName: string,
+    name?: string,
+    remark?: string,
+    snapshot?: AppState
+  ) {
+    const nextName = dbName.trim()
+    if (!nextName) throw new Error('请填写库名')
+    const source = snapshot ?? state
+    const current = source.systems.find((item) => item.id === systemIdToSave)
+    try {
+      await window.api.updateSystem({
+        id: systemIdToSave,
+        name: (name ?? current?.name ?? '').trim() || nextName,
+        dbName: nextName,
+        remark: remark ?? current?.remark ?? ''
+      })
+    } catch {
+      /* 旧主进程会忽略系统上的库名，下面改写用户库名 */
+    }
+
+    const related: Array<{ id: string; name: string; remark: string }> = source.users
+      .filter((item) => item.systemId === systemIdToSave)
+      .map((item) => ({ id: item.id, name: item.name, remark: item.remark }))
+    if (related.length === 0) {
+      const district = source.districts.find((item) => item.systemId === systemIdToSave)
+      if (district && typeof window.api.ensureDefaultUser === 'function') {
+        try {
+          const owner = await window.api.ensureDefaultUser({ systemId: systemIdToSave, districtId: district.id })
+          related.push({ id: owner.id, name: owner.name || nextName, remark: owner.remark || '' })
+        } catch {
+          /* 旧主进程没有这个接口 */
+        }
+      }
+      if (related.length === 0 && district && typeof window.api.createUser === 'function') {
+        const owner = await window.api.createUser({
+          systemId: systemIdToSave,
+          districtId: district.id,
+          name: nextName,
+          dbName: nextName
+        })
+        related.push({ id: owner.id, name: nextName, remark: '' })
+      }
+    }
+
+    if (typeof window.api.updateUser === 'function') {
+      for (const user of related) {
+        try {
+          await window.api.updateUser({
+            id: user.id,
+            name: user.name || nextName,
+            dbName: nextName,
+            remark: user.remark
+          })
+        } catch {
+          /* 个别用户写失败时继续写其余的 */
+        }
+      }
+    }
+
+    const next = await refresh()
+    const savedOnSystem = next.systems.find((item) => item.id === systemIdToSave)?.dbName?.trim() === nextName
+    const savedOnUser = next.users.some((item) => item.systemId === systemIdToSave && item.dbName?.trim() === nextName)
+    if (!savedOnSystem && !savedOnUser) {
+      throw new Error('当前窗口还是旧版主进程，请完全退出应用后重新打开，再保存库名')
+    }
+    patchSystemDbName(systemIdToSave, nextName)
+    return next
   }
 
   async function submitDialog() {
     try {
       if (!dialog) return
-      if (dialog.type === 'system') await window.api.createSystem({ name: form.name, remark: form.remark })
-      if (dialog.type === 'rename-system' && system) {
-        await window.api.updateSystem({ id: system.id, name: form.name, remark: form.remark })
+      if (dialog.type === 'system') {
+        const dbName = (form.dbName || form.extra).trim()
+        if (!form.name.trim()) throw new Error('请填写系统名称')
+        if (!dbName) throw new Error('请填写库名')
+        await window.api.createSystem({
+          name: form.name.trim(),
+          dbName,
+          remark: form.remark
+        })
+        const created = await refresh()
+        const item = created.systems[created.systems.length - 1]
+        if (item) {
+          setSystemId(item.id)
+          if (item.dbName?.trim() !== dbName) {
+            await persistSystemDbName(item.id, dbName, form.name.trim(), form.remark, created)
+          }
+        }
+      }
+      if (dialog.type === 'rename-system') {
+        const dbName = (form.dbName || form.extra).trim()
+        if (!form.name.trim()) throw new Error('请填写系统名称')
+        if (!dbName) throw new Error('请填写库名')
+        await persistSystemDbName(dialog.id, dbName, form.name.trim(), form.remark)
+        showToast('库名已保存')
       }
       if (dialog.type === 'district' && systemId) {
         await window.api.createDistrict({ systemId, name: form.name, code: form.extra })
@@ -133,22 +303,10 @@ export default function App() {
       if (dialog.type === 'rename-district' && district) {
         await window.api.updateDistrict({ id: district.id, name: form.name, code: form.extra })
       }
-      if (dialog.type === 'user' && systemId && districtId) {
-        await window.api.createUser({
-          systemId,
-          districtId,
-          name: form.name,
-          dbName: form.extra,
-          remark: form.remark
-        })
+      if (dialog.type === 'district' || dialog.type === 'rename-district') {
+        const next = await refresh()
+        if (dialog.type === 'district') setDistrictId(next.districts[next.districts.length - 1]?.id ?? null)
       }
-      if (dialog.type === 'rename-user' && user) {
-        await window.api.updateUser({ id: user.id, name: form.name, dbName: form.extra, remark: form.remark })
-      }
-      const next = await refresh()
-      if (dialog.type === 'system') setSystemId(next.systems[next.systems.length - 1]?.id ?? null)
-      if (dialog.type === 'district') setDistrictId(next.districts[next.districts.length - 1]?.id ?? null)
-      if (dialog.type === 'user') setUserId(next.users[next.users.length - 1]?.id ?? null)
       setDialog(null)
     } catch (err) {
       showToast(errorMessage(err))
@@ -156,16 +314,25 @@ export default function App() {
   }
 
   async function addScript() {
-    if (!user) {
-      showToast('请先选择用户')
+    if (!systemId || !districtId) {
+      showToast('请先选择系统和区县')
       return
     }
     try {
+      const owner =
+        typeof window.api.ensureDefaultUser === 'function'
+          ? await window.api.ensureDefaultUser({ systemId, districtId })
+          : state.users.find((item) => item.systemId === systemId && item.districtId === districtId)
+      if (!owner) throw new Error('请完全退出应用后重新启动，再建脚本')
       const created = await window.api.createScript({
-        userId: user.id,
-        title: '未命名脚本',
+        userId: owner.id,
+        title: nextDatedDbTitle(
+          systemDbName(system),
+          state.scripts.filter((item) => item.systemId === systemId).map((item) => item.title)
+        ),
         kind: 'incremental',
-        content: ''
+        content: '',
+        share: 'all'
       })
       await refresh()
       setScriptId(created.id)
@@ -179,76 +346,139 @@ export default function App() {
     const next = await refresh()
     setSystemId(next.systems[0]?.id ?? null)
     setDistrictId(null)
-    setUserId(null)
     setScriptId(null)
   }
 
+  function startSplit(event: MouseEvent<HTMLDivElement>) {
+    event.preventDefault()
+    const origin = event.clientX
+    const start = listWidth
+    setSplitting(true)
+    const onMove = (e: MouseEvent) => {
+      const next = Math.min(LIST_MAX, Math.max(LIST_MIN, start + e.clientX - origin))
+      setListWidth(next)
+    }
+    const onUp = () => {
+      setSplitting(false)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   const dialogMeta = dialogTitle(dialog)
+  const draggingSystem =
+    systemReorder.press?.phase === 'drag'
+      ? state.systems.find((item) => item.id === systemReorder.press?.id)
+      : null
+  const draggingScript =
+    scriptReorder.press?.phase === 'drag' ? scripts.find((item) => item.id === scriptReorder.press?.id) : null
+  const reordering = systemReorder.press?.phase === 'drag' || scriptReorder.press?.phase === 'drag'
 
   return (
-    <div className="flex h-full bg-paper text-ink">
-      <aside className="flex w-[240px] shrink-0 flex-col border-r border-line bg-[#efeae0]">
-        <div className="px-5 pb-4 pt-6">
-          <div className="font-mono text-[11px] tracking-[0.18em] text-accent">SQL RELEASE</div>
-          <h1 className="mt-1 font-serif text-[26px] leading-none">上线簿</h1>
-          <p className="mt-2 text-[12px] leading-5 text-mute">分系统记录脚本，上线时按用户合并导出。</p>
-        </div>
-        <div className="flex items-center justify-between px-5 pb-2">
-          <span className="text-[12px] text-mute">系统</span>
-          <button className="btn-ghost px-2 py-0.5 text-[12px]" onClick={() => openDialog('system')}>
-            新建
-          </button>
-        </div>
-        <nav className="min-h-0 flex-1 overflow-auto px-3 pb-3">
-          {state.systems.map((item) => {
-            const count = state.scripts.filter((s) => s.systemId === item.id).length
-            const districtCount = state.districts.filter((d) => d.systemId === item.id).length
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  setSystemId(item.id)
-                  setDistrictId(null)
-                  setUserId(null)
-                  setScriptId(null)
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setSystemMenu({ x: e.clientX, y: e.clientY, id: item.id })
-                }}
-                className={`mb-1 w-full rounded-xl px-3 py-2.5 text-left ${
-                  item.id === systemId ? 'bg-white shadow-sm' : 'hover:bg-white/50'
-                }`}
-                title="右键可重命名或删除"
-              >
-                <div className="truncate text-[13px] font-medium">{item.name}</div>
-                <div className="mt-0.5 text-[11px] text-mute">
-                  {districtCount} 区县 · {count} 脚本
+    <div className={`flex h-full bg-paper text-ink ${splitting || reordering ? 'select-none' : ''} ${splitting ? 'cursor-col-resize' : ''} ${reordering ? 'cursor-grabbing' : ''}`}>
+      <aside className={`sidebar ${sidebarOpen ? 'is-open' : 'is-closed'}`}>
+        {sidebarOpen ? (
+          <div className="flex h-full w-[240px] flex-col">
+            <div className="px-5 pb-4 pt-6">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-mono text-[11px] tracking-[0.18em] text-accent">SQL RELEASE</div>
+                  <h1 className="mt-1 font-serif text-[26px] leading-none">上线簿</h1>
                 </div>
+                <button className="icon-btn mt-0.5" title="收起系统栏" onClick={() => setSidebarOpen(false)}>
+                  <ChevronIcon dir="left" />
+                </button>
+              </div>
+              <p className="mt-2 text-[12px] leading-5 text-mute">分系统记录脚本，上线时按库名和日期导出。</p>
+            </div>
+            <div className="flex items-center justify-between px-5 pb-2">
+              <span className="text-[12px] text-mute">系统</span>
+              <button className="btn-ghost px-2 py-0.5 text-[12px]" onClick={() => openDialog('system')}>
+                新建
               </button>
-            )
-          })}
-          {state.systems.length === 0 ? <p className="px-2 pt-6 text-[12px] text-mute">从左侧新建一个系统开始。</p> : null}
-        </nav>
-        <div className="space-y-2 border-t border-line/80 p-4">
-          <button className="btn-ghost w-full justify-start px-2" onClick={() => setHistoryOpen(true)}>
-            上线履历
-          </button>
-          <button className="btn-ghost w-full justify-start px-2 text-left" onClick={() => setSettingsOpen(true)}>
-            设置
-          </button>
-          <p className="truncate px-2 text-[11px] text-mute" title={config?.dataDir}>
-            {config?.dataDir}
-          </p>
-        </div>
+            </div>
+            <nav
+              ref={systemListRef}
+              className={`sys-list min-h-0 flex-1 overflow-auto px-3 pb-3 ${systemReorder.press?.phase === 'drag' ? 'is-reordering' : ''}`}
+            >
+              {state.systems.map((item, index) => {
+                const count = state.scripts.filter((s) => s.systemId === item.id).length
+                const districtCount = state.districts.filter((d) => d.systemId === item.id).length
+                const lifting = systemReorder.press?.id === item.id
+                const dragging = lifting && systemReorder.press?.phase === 'drag'
+                const shift = systemReorder.shiftFor(index)
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-system-id={item.id}
+                    onPointerDown={(e) => systemReorder.startHold(e, item.id)}
+                    onClick={() => {
+                      if (systemReorder.skipClick.current) return
+                      setSystemId(item.id)
+                      setDistrictId(null)
+                      setScriptId(null)
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      if (systemReorder.press?.phase === 'drag') return
+                      setSystemMenu({ x: e.clientX, y: e.clientY, id: item.id })
+                    }}
+                    className={`sys-card mb-1 w-full rounded-xl px-3 py-2.5 text-left ${
+                      item.id === systemId && !dragging ? 'is-active' : ''
+                    } ${lifting && systemReorder.press?.phase === 'hold' ? 'is-pressing' : ''} ${
+                      dragging ? 'is-slot' : ''
+                    }`}
+                    style={{ transform: `translateY(${shift}px)` }}
+                    title="长按拖动调整顺序，右键可编辑或删除"
+                  >
+                    <div className="truncate text-[13px] font-medium">{item.name}</div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-mute">
+                      {displayDbName(item, state.users)}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-mute">
+                      {districtCount} 区县 · {count} 脚本
+                    </div>
+                  </button>
+                )
+              })}
+              {state.systems.length === 0 ? <p className="px-2 pt-6 text-[12px] text-mute">从左侧新建一个系统开始。</p> : null}
+            </nav>
+            <div className="space-y-1 border-t border-line/80 p-4">
+              <button className="btn-ghost w-full justify-start px-2" onClick={() => setHistoryOpen(true)}>
+                上线履历
+              </button>
+              <button className="btn-ghost w-full justify-start px-2 text-left" onClick={() => setSettingsOpen(true)}>
+                设置
+              </button>
+              <p className="truncate px-2 pt-2 text-[11px] text-mute" title={config?.dataDir}>
+                {config?.dataDir}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex h-full w-12 flex-col items-center py-3">
+            <button className="icon-btn" title="展开系统栏" onClick={() => setSidebarOpen(true)}>
+              <ChevronIcon dir="right" />
+            </button>
+            <button className="icon-btn mt-3" title="上线履历" onClick={() => setHistoryOpen(true)}>
+              <HistoryIcon />
+            </button>
+            <button className="icon-btn" title="设置" onClick={() => setSettingsOpen(true)}>
+              <GearIcon />
+            </button>
+          </div>
+        )}
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
         {!system ? (
           <Empty
             title="还没有系统"
-            hint="先创建一个系统，再按区县、用户收录 SQL。所有数据都在本机，可随时备份数据目录。"
+            hint="先创建一个系统，再按区县收录 SQL。所有数据都在本机，可随时备份数据目录。"
             action={
               <button className="btn-primary" onClick={() => openDialog('system')}>
                 创建系统
@@ -266,7 +496,6 @@ export default function App() {
                       className={`pill ${item.id === districtId ? 'bg-accent text-white' : 'bg-black/[0.04] text-ink hover:bg-black/[0.07]'}`}
                       onClick={() => {
                         setDistrictId(item.id)
-                        setUserId(null)
                         setScriptId(null)
                       }}
                       onDoubleClick={() => {
@@ -304,34 +533,24 @@ export default function App() {
               />
             ) : (
               <section className="flex min-h-0 flex-1">
-                <div className="flex w-[300px] shrink-0 flex-col border-r border-line">
+                <div className="flex shrink-0 flex-col border-r border-line" style={{ width: listWidth }}>
                   <div className="border-b border-line px-4 py-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[12px] text-mute">用户 / 库</span>
-                      <button className="btn-ghost px-2 py-0.5 text-[12px]" onClick={() => openDialog('user')}>
-                        新建
-                      </button>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      {users.map((item) => (
-                        <button
-                          key={item.id}
-                          className={`rounded-lg px-2.5 py-2 text-left ${item.id === userId ? 'bg-accent-soft' : 'hover:bg-black/[0.03]'}`}
-                          onClick={() => {
-                            setUserId(item.id)
-                            setScriptId(null)
-                          }}
-                          onDoubleClick={() =>
-                            openDialog('rename-user', { name: item.name, extra: item.dbName, remark: item.remark })
-                          }
-                          title="双击编辑"
-                        >
-                          <div className="truncate text-[13px]">{item.name}</div>
-                          <div className="truncate font-mono text-[11px] text-mute">{item.dbName}</div>
-                        </button>
-                      ))}
-                      {users.length === 0 ? <p className="px-1 py-2 text-[12px] text-mute">该区县还没有用户。</p> : null}
-                    </div>
+                    <span className="text-[12px] text-mute">库名</span>
+                    <button
+                      type="button"
+                      className="mt-1 block w-full truncate rounded-lg px-0 py-0.5 text-left font-mono text-[14px] hover:text-accent"
+                      title="点击编辑库名"
+                      onClick={() =>
+                        openDialog('rename-system', {
+                          id: system.id,
+                          name: system.name,
+                          dbName: storedDbName(system, state.users),
+                          remark: system.remark
+                        })
+                      }
+                    >
+                      {displayDbName(system, state.users)}
+                    </button>
                   </div>
                   <div className="flex items-center gap-2 border-b border-line px-4 py-2">
                     <input
@@ -341,68 +560,104 @@ export default function App() {
                       onChange={(e) => setQuery(e.target.value)}
                     />
                   </div>
-                  <div className="min-h-0 flex-1 overflow-auto p-2">
-                    {scripts.map((item) => (
-                      <button
-                        key={item.id}
-                        onClick={() => setScriptId(item.id)}
-                        onContextMenu={(e) => {
-                          e.preventDefault()
-                          e.stopPropagation()
-                          setScriptId(item.id)
-                          setScriptMenu({ x: e.clientX, y: e.clientY, id: item.id })
-                        }}
-                        className={`mb-1 w-full rounded-lg px-3 py-2.5 text-left ${
-                          item.id === scriptId ? 'bg-white shadow-sm' : 'hover:bg-white/60'
-                        }`}
-                        title="右键可归档或解锁"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            {item.archived ? <LockIcon /> : null}
-                            <span className={`truncate text-[13px] ${item.archived ? 'text-mute' : ''}`}>{item.title}</span>
-                          </span>
-                          <span
-                            className={`shrink-0 text-[10px] ${item.kind === 'init' ? 'text-clay' : 'text-accent'}`}
-                          >
-                            {item.kind === 'init' ? '初始化' : '增量'}
-                            {scriptShare(item) !== 'current' ? ' · 共用' : ''}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
-                          <span className="text-mute">{formatShort(item.recordedAt)}</span>
-                          <span className={releasedIndex.has(item.id) ? 'text-accent' : 'text-clay'}>
-                            {releasedIndex.has(item.id) ? '已上线' : '未上线'}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                    {user && scripts.length === 0 ? (
+                  <div
+                    ref={scriptListRef}
+                    className={`sys-list min-h-0 flex-1 overflow-auto p-2 ${scriptReorder.press?.phase === 'drag' ? 'is-reordering' : ''}`}
+                  >
+                    {scripts.map((item, index) => {
+                      const lifting = scriptReorder.press?.id === item.id
+                      const dragging = lifting && scriptReorder.press?.phase === 'drag'
+                      const shift = scriptReorder.shiftFor(index)
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-script-id={item.id}
+                          onPointerDown={(e) => scriptReorder.startHold(e, item.id)}
+                          onClick={() => {
+                            if (scriptReorder.skipClick.current) return
+                            setScriptId(item.id)
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            if (scriptReorder.press?.phase === 'drag') return
+                            setScriptId(item.id)
+                            setScriptMenu({ x: e.clientX, y: e.clientY, id: item.id })
+                          }}
+                          className={`sys-card mb-1 w-full rounded-xl px-3 py-2.5 text-left ${
+                            item.id === scriptId && !dragging ? 'is-active' : ''
+                          } ${lifting && scriptReorder.press?.phase === 'hold' ? 'is-pressing' : ''} ${
+                            dragging ? 'is-slot' : ''
+                          }`}
+                          style={{ transform: `translateY(${shift}px)` }}
+                          title="长按拖动调整顺序，右键可归档或解锁"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {item.archived ? <LockIcon /> : null}
+                              <span className={`truncate text-[13px] ${item.archived ? 'text-mute' : ''}`}>{item.title}</span>
+                            </span>
+                            <span
+                              className={`shrink-0 text-[10px] ${item.kind === 'init' ? 'text-clay' : 'text-accent'}`}
+                            >
+                              {item.kind === 'init' ? '初始化' : '增量'}
+                              {scriptShare(item) !== 'current' ? ' · 共用' : ''}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-mute">{formatShort(item.recordedAt)}</span>
+                            <span className={releasedIndex.has(item.id) ? 'text-accent' : 'text-clay'}>
+                              {releasedIndex.has(item.id) ? '已上线' : '未上线'}
+                            </span>
+                          </div>
+                        </button>
+                      )
+                    })}
+                    {scripts.length === 0 ? (
                       <p className="px-2 py-6 text-center text-[12px] text-mute">还没有脚本，可以新建或导入。</p>
                     ) : null}
                   </div>
                   <div className="flex gap-2 border-t border-line p-3">
-                    <button className="btn-primary flex-1" onClick={addScript} disabled={!user}>
+                    <button className="btn-primary flex-1" onClick={addScript} disabled={!districtId}>
                       新建脚本
                     </button>
                     <button
                       className="btn-line"
-                      disabled={!user}
+                      disabled={!systemId || !districtId}
                       onClick={async () => {
-                        if (!user) return
-                        const imported = await window.api.importScripts(user.id)
-                        await refresh()
-                        if (imported[0]) setScriptId(imported[0].id)
-                        if (imported.length) showToast(`已导入 ${imported.length} 个文件`)
+                        if (!systemId || !districtId) return
+                        try {
+                          const owner =
+                            typeof window.api.ensureDefaultUser === 'function'
+                              ? await window.api.ensureDefaultUser({ systemId, districtId })
+                              : state.users.find((item) => item.systemId === systemId && item.districtId === districtId)
+                          if (!owner) throw new Error('请完全退出应用后重新启动，再导入脚本')
+                          const imported = await window.api.importScripts(owner.id)
+                          await refresh()
+                          if (imported[0]) setScriptId(imported[0].id)
+                          if (imported.length) showToast(`已导入 ${imported.length} 个文件`)
+                        } catch (err) {
+                          showToast(errorMessage(err))
+                        }
                       }}
                     >
                       导入
                     </button>
                   </div>
                 </div>
+                <div
+                  className={`split-bar ${splitting ? 'is-dragging' : ''}`}
+                  onMouseDown={startSplit}
+                  title="拖动调整宽度"
+                />
                 <Editor
                   script={script}
                   districts={districts}
+                  dbName={storedDbName(system, state.users) || systemDbName(system)}
+                  existingTitles={state.scripts
+                    .filter((item) => item.systemId === systemId && item.id !== script?.id)
+                    .map((item) => item.title)}
                   onToast={showToast}
                   onRefresh={refresh}
                   onDeleted={() => {
@@ -420,9 +675,25 @@ export default function App() {
         <div className="space-y-3">
           <label>
             <span className="label">{dialogMeta.nameLabel}</span>
-            <input className="field" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus />
+            <input
+              className="field"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              autoFocus={dialog?.type !== 'rename-system'}
+            />
           </label>
-          {dialogMeta.extraLabel ? (
+          {dialog?.type === 'system' || dialog?.type === 'rename-system' ? (
+            <label>
+              <span className="label">库名</span>
+              <input
+                className="field font-mono"
+                value={form.dbName}
+                placeholder="例如：u_hlyth"
+                autoFocus={dialog.type === 'rename-system'}
+                onChange={(e) => setForm({ ...form, dbName: e.target.value })}
+              />
+            </label>
+          ) : dialogMeta.extraLabel ? (
             <label>
               <span className="label">{dialogMeta.extraLabel}</span>
               <input className="field" value={form.extra} onChange={(e) => setForm({ ...form, extra: e.target.value })} />
@@ -453,22 +724,6 @@ export default function App() {
                 删除区县
               </button>
             ) : null}
-            {dialog?.type === 'rename-user' && user ? (
-              <button
-                className="btn-ghost text-clay"
-                onClick={async () => {
-                  try {
-                    await window.api.deleteUser(user.id)
-                    setDialog(null)
-                    await refresh()
-                  } catch (err) {
-                    showToast(errorMessage(err))
-                  }
-                }}
-              >
-                删除用户
-              </button>
-            ) : null}
           </div>
           <div className="flex gap-2">
             <button className="btn-ghost" onClick={() => setDialog(null)}>
@@ -488,7 +743,6 @@ export default function App() {
           systemId={system.id}
           systemName={system.name}
           districtId={districtId}
-          districtName={district?.name ?? ''}
           onClose={() => setReleaseOpen(false)}
           onDone={refresh}
           onToast={showToast}
@@ -513,11 +767,19 @@ export default function App() {
       {systemMenu ? (
         <ContextMenu x={systemMenu.x} y={systemMenu.y} onClose={() => setSystemMenu(null)}>
           <ContextItem
-            label="重命名"
+            label="编辑信息"
             onClick={() => {
               const item = state.systems.find((s) => s.id === systemMenu.id)
               setSystemMenu(null)
-              if (item) openDialog('rename-system', { name: item.name, remark: item.remark })
+              if (item) {
+                openDialog('rename-system', {
+                  id: item.id,
+                  name: item.name,
+                  dbName: storedDbName(item, state.users),
+                  extra: storedDbName(item, state.users),
+                  remark: item.remark
+                })
+              }
             }}
           />
           <ContextItem
@@ -527,7 +789,7 @@ export default function App() {
               const item = state.systems.find((s) => s.id === systemMenu.id)
               setSystemMenu(null)
               if (!item) return
-              if (!confirm(`删除系统「${item.name}」及其全部区县、用户、脚本？`)) return
+              if (!confirm(`删除系统「${item.name}」及其全部区县、脚本？`)) return
               await window.api.deleteSystem(item.id)
               const next = await refresh()
               if (systemId === item.id) setSystemId(next.systems[0]?.id ?? null)
@@ -558,6 +820,40 @@ export default function App() {
           />
         </ContextMenu>
       ) : null}
+      {draggingSystem ? (
+        <div ref={systemReorder.ghostRef} className="sys-ghost rounded-xl px-3 py-2.5">
+          <div className="truncate text-[13px] font-medium">{draggingSystem.name}</div>
+          <div className="mt-0.5 truncate font-mono text-[11px] text-mute">
+            {displayDbName(draggingSystem, state.users)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-mute">
+            {state.districts.filter((d) => d.systemId === draggingSystem.id).length} 区县 ·{' '}
+            {state.scripts.filter((s) => s.systemId === draggingSystem.id).length} 脚本
+          </div>
+        </div>
+      ) : null}
+      {draggingScript ? (
+        <div ref={scriptReorder.ghostRef} className="sys-ghost rounded-xl px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5">
+              {draggingScript.archived ? <LockIcon /> : null}
+              <span className={`truncate text-[13px] ${draggingScript.archived ? 'text-mute' : ''}`}>
+                {draggingScript.title}
+              </span>
+            </span>
+            <span className={`shrink-0 text-[10px] ${draggingScript.kind === 'init' ? 'text-clay' : 'text-accent'}`}>
+              {draggingScript.kind === 'init' ? '初始化' : '增量'}
+              {scriptShare(draggingScript) !== 'current' ? ' · 共用' : ''}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-mute">{formatShort(draggingScript.recordedAt)}</span>
+            <span className={releasedIndex.has(draggingScript.id) ? 'text-accent' : 'text-clay'}>
+              {releasedIndex.has(draggingScript.id) ? '已上线' : '未上线'}
+            </span>
+          </div>
+        </div>
+      ) : null}
       <Toast message={toast} />
     </div>
   )
@@ -568,35 +864,45 @@ function dialogTitle(dialog: Dialog) {
     case 'system':
       return { title: '新建系统', subtitle: '例如：政务服务、财政一体化', nameLabel: '系统名称', extraLabel: '', remark: true }
     case 'rename-system':
-      return { title: '重命名系统', nameLabel: '系统名称', extraLabel: '', remark: true }
+      return { title: '系统设置', nameLabel: '系统名称', extraLabel: '', remark: true }
     case 'district':
       return { title: '新建区县', nameLabel: '区县名称', extraLabel: '编码（可空）', remark: false }
     case 'rename-district':
       return { title: '区县设置', nameLabel: '区县名称', extraLabel: '编码', remark: false }
-    case 'user':
-      return {
-        title: '新建用户',
-        subtitle: '导出时按用户合并，文件名使用库名和上线日期。',
-        nameLabel: '用户名称',
-        extraLabel: '库名',
-        remark: true
-      }
-    case 'rename-user':
-      return { title: '用户设置', nameLabel: '用户名称', extraLabel: '库名', remark: true }
     default:
       return { title: '', nameLabel: '', extraLabel: '', remark: false }
   }
 }
 
+function storedDbName(
+  system: { id: string; dbName?: string } | null,
+  users: Array<{ systemId: string; dbName?: string }>
+): string {
+  const own = system?.dbName?.trim()
+  if (own) return own
+  return users.find((item) => item.systemId === system?.id && item.dbName?.trim())?.dbName?.trim() || ''
+}
+
+function displayDbName(
+  system: { id: string; dbName?: string } | null,
+  users: Array<{ systemId: string; dbName?: string }>
+): string {
+  return storedDbName(system, users) || '未设置库名'
+}
+
 function Editor({
   script,
   districts,
+  dbName,
+  existingTitles,
   onToast,
   onRefresh,
   onDeleted
 }: {
   script: Script | null
   districts: District[]
+  dbName: string
+  existingTitles: string[]
   onToast: (msg: string) => void
   onRefresh: () => void
   onDeleted: () => void
@@ -606,7 +912,6 @@ function Editor({
   const [remark, setRemark] = useState('')
   const [recordedAt, setRecordedAt] = useState('')
   const [content, setContent] = useState('')
-  const [share, setShare] = useState<ScriptShare>('current')
   const [shareDistrictIds, setShareDistrictIds] = useState<string[]>([])
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'dirty'>('saved')
   const timer = useRef<number | null>(null)
@@ -617,7 +922,7 @@ function Editor({
     remark: '',
     recordedAt: '',
     content: '',
-    share: 'current' as ScriptShare,
+    share: 'all' as ScriptShare,
     shareDistrictIds: [] as string[]
   })
   const [ready, setReady] = useState(false)
@@ -637,14 +942,13 @@ function Editor({
       recordedAt: toDateTimeInput(script.recordedAt),
       content: '',
       share: scriptShare(script),
-      shareDistrictIds: selectedShareDistrictIds(script)
+      shareDistrictIds: editorDistrictSelection(script, districts)
     }
     draft.current = next
     setTitle(next.title)
     setKind(next.kind)
     setRemark(next.remark)
     setRecordedAt(next.recordedAt)
-    setShare(next.share)
     setShareDistrictIds(next.shareDistrictIds)
     setContent('')
     setSaveState('saved')
@@ -689,7 +993,7 @@ function Editor({
     return (
       <Empty
         title="选择或新建脚本"
-        hint="每个脚本单独存成一个 .sql 文件。上线时再按用户合并。"
+        hint="每个脚本单独存成一个 .sql 文件。上线时再按库名合并导出。"
       />
     )
   }
@@ -714,6 +1018,15 @@ function Editor({
           disabled={!ready || locked}
           onChange={(value) => {
             setKind(value)
+            if (
+              value === 'init' &&
+              (!title.trim() || title === '未命名脚本' || isDatedDbTitle(title, dbName))
+            ) {
+              const nextTitle = nextDatedDbTitle(dbName, existingTitles)
+              setTitle(nextTitle)
+              schedule({ kind: value, title: nextTitle })
+              return
+            }
             schedule({ kind: value })
           }}
           options={[
@@ -763,54 +1076,31 @@ function Editor({
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
         <span className="text-[12px] text-mute">适用范围</span>
-        <Segmented
-          value={share}
-          disabled={!ready || locked}
-          onChange={(value) => {
-            const nextIds =
-              value === 'selected' ? selectedShareDistrictIds({ ...script, share: value, shareDistrictIds }) : shareDistrictIds
-            setShare(value)
-            if (value === 'selected') setShareDistrictIds(nextIds)
-            schedule({ share: value, shareDistrictIds: nextIds })
-          }}
-          options={[
-            { value: 'current', label: '仅当前区县' },
-            { value: 'all', label: '全部区县' },
-            { value: 'selected', label: '指定区县' }
-          ]}
-        />
-        {share === 'selected' ? (
-          <div className="flex flex-wrap gap-1.5">
-            {districts.map((item) => {
-              const checked = shareDistrictIds.includes(item.id)
-              return (
-                <label
-                  key={item.id}
-                  className={`pill cursor-pointer ${checked ? 'bg-accent text-white' : 'bg-black/[0.04] text-ink'}`}
-                >
-                  <input
-                    type="checkbox"
-                    className="sr-only"
-                    disabled={!ready || locked}
-                    checked={checked}
-                    onChange={() => {
-                      const originId = script.districtId
-                      let next = checked
-                        ? shareDistrictIds.filter((id) => id !== item.id)
-                        : [...shareDistrictIds, item.id]
-                      if (!next.length) next = [originId]
-                      setShareDistrictIds(next)
-                      schedule({ shareDistrictIds: next })
-                    }}
-                  />
-                  {item.name}
-                </label>
-              )
-            })}
-          </div>
-        ) : (
-          <span className="text-[12px] text-mute">{shareLabel({ ...script, share, shareDistrictIds }, districts)}</span>
-        )}
+        <div className="flex flex-wrap gap-1.5">
+          {districts.map((item) => {
+            const checked = shareDistrictIds.includes(item.id)
+            return (
+              <label
+                key={item.id}
+                className={`pill ${checked ? 'bg-accent text-white' : 'cursor-pointer bg-black/[0.04] text-ink hover:bg-black/[0.07]'}`}
+              >
+                <input
+                  type="checkbox"
+                  className="sr-only"
+                  disabled={!ready || locked}
+                  checked={checked}
+                  onChange={() => {
+                    if (checked) return
+                    const next = toggleDistrictSelection(item.id, shareDistrictIds, districts, script.districtId)
+                    setShareDistrictIds(next.selectedIds)
+                    schedule({ share: next.share, shareDistrictIds: next.shareDistrictIds })
+                  }}
+                />
+                {item.name}
+              </label>
+            )
+          })}
+        </div>
       </div>
       <SqlEditor
         value={content}
