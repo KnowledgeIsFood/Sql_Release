@@ -1,29 +1,35 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import type { AppConfig, AppState, District, Script, ScriptKind, ScriptShare } from '@shared/types'
+import type { AppConfig, AppState, District, InitVersion, Script, ScriptKind, ScriptSearchHit, ScriptShare } from '@shared/types'
 import { ContextItem, ContextMenu } from './components/ContextMenu'
+import { InitVersionField } from './components/InitVersionField'
 import { HistoryDrawer } from './components/HistoryDrawer'
 import { ReleaseDialog } from './components/ReleaseDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { SqlEditor } from './components/SqlEditor'
 import { Empty, LockIcon, Modal, Segmented, Toast, ChevronIcon, HistoryIcon, GearIcon } from './components/ui'
 import { errorMessage, formatShort, fromDateTimeInput, toDateTimeInput } from './lib/time'
+import { encodingLabel } from '@shared/encoding'
 import { useHoldReorder } from './lib/holdReorder'
 import {
   buildScriptReleaseIndex,
+  districtIdToListScript,
   editorDistrictSelection,
+  initVersionLabelById,
   isAllDistrict,
   nextDatedDbTitle,
   isDatedDbTitle,
-  scriptAppliesToDistrict,
+  scriptListedInDistrict,
   scriptShare,
   sortDistricts,
+  sortInitVersions,
   systemDbName,
   toggleDistrictSelection
 } from '@shared/release'
 
-const EMPTY: AppState = { systems: [], districts: [], users: [], scripts: [], releases: [] }
+const EMPTY: AppState = { systems: [], districts: [], users: [], scripts: [], releases: [], initVersions: [] }
 const LIST_WIDTH_KEY = 'sql-release-list-width'
 const SIDEBAR_KEY = 'sql-release-sidebar'
+const EDITOR_CHROME_KEY = 'sql-release-editor-chrome'
 const LIST_MIN = 220
 const LIST_MAX = 560
 
@@ -46,6 +52,7 @@ export default function App() {
   const [releaseOpen, setReleaseOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [editorJump, setEditorJump] = useState<ScriptSearchHit | null>(null)
   const [systemMenu, setSystemMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [scriptMenu, setScriptMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [form, setForm] = useState({ name: '', extra: '', dbName: '', remark: '' })
@@ -100,10 +107,10 @@ export default function App() {
   const scripts = useMemo(() => {
     return state.scripts
       .filter((s) => s.systemId === systemId)
-      .filter((s) => !districtId || scriptAppliesToDistrict(s, districtId))
+      .filter((s) => scriptListedInDistrict(s, districtId, districts))
       .filter((s) => !query || s.title.toLowerCase().includes(query.toLowerCase()))
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || b.recordedAt.localeCompare(a.recordedAt))
-  }, [state.scripts, systemId, districtId, query])
+  }, [state.scripts, systemId, districtId, query, districts])
 
   const releasedIndex = useMemo(
     () => buildScriptReleaseIndex(state.releases.filter((item) => !systemId || item.systemId === systemId)),
@@ -168,9 +175,42 @@ export default function App() {
   })
 
   useEffect(() => {
-    if (scriptId && !scripts.some((s) => s.id === scriptId)) setScriptId(scripts[0]?.id ?? null)
+    if (!editorJump) return
+    const found = state.scripts.find((item) => item.id === editorJump.scriptId)
+    if (!found) return
+    if (found.systemId !== systemId) {
+      setSystemId(found.systemId)
+      return
+    }
+    const nextDistrict = districtIdToListScript(found, districts, districtId)
+    if (nextDistrict && nextDistrict !== districtId) setDistrictId(nextDistrict)
+    if (query && !found.title.toLowerCase().includes(query.toLowerCase())) setQuery('')
+  }, [editorJump, state.scripts, districts, districtId, systemId, query])
+
+  useEffect(() => {
+    if (editorJump?.scriptId) {
+      if (scriptId !== editorJump.scriptId) setScriptId(editorJump.scriptId)
+      return
+    }
+    if (scriptId && !scripts.some((s) => s.id === scriptId)) {
+      if (!state.scripts.some((item) => item.id === scriptId)) setScriptId(scripts[0]?.id ?? null)
+    }
     if (!scriptId && scripts[0]) setScriptId(scripts[0].id)
-  }, [scripts, scriptId])
+  }, [scripts, scriptId, editorJump, state.scripts])
+
+  useEffect(() => {
+    if (!editorJump) return
+    const id = editorJump.scriptId
+    const scrollTo = () => {
+      const el = scriptListRef.current?.querySelector(`[data-script-id="${id}"]`)
+      el?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    }
+    const outer = window.requestAnimationFrame(() => {
+      scrollTo()
+      window.requestAnimationFrame(scrollTo)
+    })
+    return () => window.cancelAnimationFrame(outer)
+  }, [editorJump, scripts, districtId, query])
 
   const system = state.systems.find((s) => s.id === systemId) ?? null
   const district = districts.find((d) => d.id === districtId) ?? null
@@ -461,13 +501,25 @@ export default function App() {
           </div>
         ) : (
           <div className="flex h-full w-12 flex-col items-center py-3">
-            <button className="icon-btn" title="展开系统栏" onClick={() => setSidebarOpen(true)}>
+            <button className="icon-btn shrink-0" title="展开系统栏" onClick={() => setSidebarOpen(true)}>
               <ChevronIcon dir="right" />
             </button>
-            <button className="icon-btn mt-3" title="上线履历" onClick={() => setHistoryOpen(true)}>
+            {system ? (
+              <button
+                type="button"
+                className="sidebar-sys-name"
+                title={`${system.name}（点击展开系统栏）`}
+                onClick={() => setSidebarOpen(true)}
+              >
+                <span>{system.name}</span>
+              </button>
+            ) : (
+              <div className="min-h-0 flex-1" />
+            )}
+            <button className="icon-btn mt-1 shrink-0" title="上线履历" onClick={() => setHistoryOpen(true)}>
               <HistoryIcon />
             </button>
-            <button className="icon-btn" title="设置" onClick={() => setSettingsOpen(true)}>
+            <button className="icon-btn mt-1 shrink-0" title="设置" onClick={() => setSettingsOpen(true)}>
               <GearIcon />
             </button>
           </div>
@@ -601,7 +653,9 @@ export default function App() {
                             <span
                               className={`shrink-0 text-[10px] ${item.kind === 'init' ? 'text-clay' : 'text-accent'}`}
                             >
-                              {item.kind === 'init' ? '初始化' : '增量'}
+                              {item.kind === 'init'
+                                ? `初始化${initVersionLabelById(state.initVersions, item.initVersionId) ? ` · ${initVersionLabelById(state.initVersions, item.initVersionId)}` : ''}`
+                                : '增量'}
                               {scriptShare(item) !== 'current' ? ' · 共用' : ''}
                             </span>
                           </div>
@@ -658,10 +712,21 @@ export default function App() {
                   existingTitles={state.scripts
                     .filter((item) => item.systemId === systemId && item.id !== script?.id)
                     .map((item) => item.title)}
+                  initVersions={state.initVersions}
+                  jump={editorJump?.scriptId === script?.id ? editorJump : null}
+                  onJumpHandled={() => setEditorJump(null)}
+                  onOpenHit={(hit) => {
+                    setEditorJump(hit)
+                    setScriptId(hit.scriptId)
+                  }}
                   onToast={showToast}
                   onRefresh={refresh}
-                  onDeleted={() => {
-                    setScriptId(null)
+                  onDeleted={(id) => {
+                    setState((prev) => ({
+                      ...prev,
+                      scripts: prev.scripts.filter((item) => item.id !== id)
+                    }))
+                    setScriptId((current) => (current === id ? null : current))
                     refresh()
                   }}
                 />
@@ -745,6 +810,7 @@ export default function App() {
           districtId={districtId}
           onClose={() => setReleaseOpen(false)}
           onDone={refresh}
+          onRefresh={refresh}
           onToast={showToast}
         />
       ) : null}
@@ -895,6 +961,10 @@ function Editor({
   districts,
   dbName,
   existingTitles,
+  initVersions,
+  jump,
+  onJumpHandled,
+  onOpenHit,
   onToast,
   onRefresh,
   onDeleted
@@ -903,12 +973,17 @@ function Editor({
   districts: District[]
   dbName: string
   existingTitles: string[]
+  initVersions: InitVersion[]
+  jump: ScriptSearchHit | null
+  onJumpHandled: () => void
+  onOpenHit: (hit: ScriptSearchHit) => void
   onToast: (msg: string) => void
-  onRefresh: () => void
-  onDeleted: () => void
+  onRefresh: () => void | Promise<unknown>
+  onDeleted: (id: string) => void
 }) {
   const [title, setTitle] = useState('')
   const [kind, setKind] = useState<ScriptKind>('incremental')
+  const [initVersionId, setInitVersionId] = useState('')
   const [remark, setRemark] = useState('')
   const [recordedAt, setRecordedAt] = useState('')
   const [content, setContent] = useState('')
@@ -919,6 +994,7 @@ function Editor({
   const draft = useRef({
     title: '',
     kind: 'incremental' as ScriptKind,
+    initVersionId: '' as string,
     remark: '',
     recordedAt: '',
     content: '',
@@ -926,18 +1002,23 @@ function Editor({
     shareDistrictIds: [] as string[]
   })
   const [ready, setReady] = useState(false)
+  const [loadedId, setLoadedId] = useState<string | null>(null)
+  const [chromeOpen, setChromeOpen] = useState(() => localStorage.getItem(EDITOR_CHROME_KEY) !== '0')
 
   useEffect(() => {
     if (!script) {
       loaded.current = null
       setReady(false)
+      setLoadedId(null)
       return
     }
     loaded.current = script.id
     setReady(false)
+    setLoadedId(null)
     const next = {
       title: script.title,
       kind: script.kind,
+      initVersionId: script.initVersionId || '',
       remark: script.remark,
       recordedAt: toDateTimeInput(script.recordedAt),
       content: '',
@@ -947,18 +1028,36 @@ function Editor({
     draft.current = next
     setTitle(next.title)
     setKind(next.kind)
+    setInitVersionId(next.initVersionId)
     setRemark(next.remark)
     setRecordedAt(next.recordedAt)
     setShareDistrictIds(next.shareDistrictIds)
     setContent('')
     setSaveState('saved')
-    window.api.getScriptContent(script.id).then((text) => {
-      if (loaded.current !== script.id) return
-      draft.current.content = text
-      setContent(text)
-      setReady(true)
-    })
+    let cancelled = false
+    window.api
+      .getScriptContent(script.id)
+      .then((text) => {
+        if (cancelled || loaded.current !== script.id) return
+        const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+        draft.current.content = normalized
+        setContent(normalized)
+        setReady(true)
+        setLoadedId(script.id)
+      })
+      .catch((err) => {
+        if (cancelled || loaded.current !== script.id) return
+        setReady(true)
+        onToast(errorMessage(err))
+      })
+    return () => {
+      cancelled = true
+    }
   }, [script?.id])
+
+  useEffect(() => {
+    localStorage.setItem(EDITOR_CHROME_KEY, chromeOpen ? '1' : '0')
+  }, [chromeOpen])
 
   function schedule(patch: Partial<typeof draft.current>) {
     if (!script || !ready || script.archived) return
@@ -968,6 +1067,7 @@ function Editor({
     timer.current = window.setTimeout(async () => {
       const snapshot = draft.current
       const id = script.id
+      if (loaded.current !== id) return
       try {
         setSaveState('saving')
         await window.api.updateScript({
@@ -977,9 +1077,10 @@ function Editor({
           remark: snapshot.remark,
           recordedAt: fromDateTimeInput(snapshot.recordedAt),
           share: snapshot.share,
-          shareDistrictIds: snapshot.shareDistrictIds
+          shareDistrictIds: snapshot.shareDistrictIds,
+          initVersionId: snapshot.kind === 'init' ? snapshot.initVersionId || null : null
         })
-        await window.api.saveScriptContent({ id, content: snapshot.content })
+        await window.api.saveScriptContent({ id, content: snapshot.content, encoding: script.encoding })
         if (loaded.current === id) setSaveState('saved')
         onRefresh()
       } catch (err) {
@@ -991,115 +1092,174 @@ function Editor({
 
   if (!script) {
     return (
-      <Empty
-        title="选择或新建脚本"
-        hint="每个脚本单独存成一个 .sql 文件。上线时再按库名合并导出。"
-      />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-sheet">
+        <Empty
+          title="选择或新建脚本"
+          hint="每个脚本单独存成一个 .sql 文件。上线时再按库名合并导出。"
+        />
+      </div>
     )
   }
 
   const locked = Boolean(script.archived)
+  const allDistrict = districts.find((item) => isAllDistrict(item))
+  const districtText =
+    allDistrict && shareDistrictIds.includes(allDistrict.id)
+      ? '全部区县'
+      : shareDistrictIds
+          .map((id) => districts.find((item) => item.id === id)?.name)
+          .filter(Boolean)
+          .join('、') || '未选区县'
+
+  function toggleChrome() {
+    setChromeOpen((open) => !open)
+  }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-sheet">
-      <div className="flex items-center gap-3 border-b border-line px-5 py-3">
-        {locked ? <LockIcon className="h-4 w-4" /> : null}
-        <input
-          className="min-w-0 flex-1 border-0 bg-transparent text-[16px] outline-none"
-          disabled={!ready || locked}
-          value={title}
-          onChange={(e) => {
-            setTitle(e.target.value)
-            schedule({ title: e.target.value })
-          }}
-        />
-        <Segmented
-          value={kind}
-          disabled={!ready || locked}
-          onChange={(value) => {
-            setKind(value)
-            if (
-              value === 'init' &&
-              (!title.trim() || title === '未命名脚本' || isDatedDbTitle(title, dbName))
-            ) {
-              const nextTitle = nextDatedDbTitle(dbName, existingTitles)
-              setTitle(nextTitle)
-              schedule({ kind: value, title: nextTitle })
-              return
-            }
-            schedule({ kind: value })
-          }}
-          options={[
-            { value: 'incremental', label: '增量' },
-            { value: 'init', label: '初始化' }
-          ]}
-        />
-        <span className="w-14 text-right text-[11px] text-mute">
-          {locked ? '已归档' : saveState === 'saving' ? '保存中' : saveState === 'dirty' ? '未保存' : '已保存'}
-        </span>
-        <button
-          className="btn-ghost text-clay"
-          disabled={locked}
-          onClick={async () => {
-            if (!confirm(`删除脚本「${script.title}」？`)) return
-            await window.api.deleteScript(script.id)
-            onDeleted()
-          }}
-        >
-          删除
-        </button>
-      </div>
-      <div className="flex gap-3 border-b border-line px-5 py-3">
-        <label className="flex items-center gap-2 text-[12px] text-mute">
-          记录时间
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-sheet">
+      <div className="ed-head">
+        <div className="ed-head-bar">
+          {locked ? <LockIcon className="h-4 w-4 shrink-0" /> : null}
           <input
-            className="field w-auto py-1"
-            type="datetime-local"
-            value={recordedAt}
+            className="ed-head-title"
             disabled={!ready || locked}
+            value={title}
             onChange={(e) => {
-              setRecordedAt(e.target.value)
-              schedule({ recordedAt: e.target.value })
+              setTitle(e.target.value)
+              schedule({ title: e.target.value })
             }}
           />
-        </label>
-        <input
-          className="field flex-1 py-1"
-          placeholder="备注（可空）"
-          disabled={!ready || locked}
-          value={remark}
-          onChange={(e) => {
-            setRemark(e.target.value)
-            schedule({ remark: e.target.value })
-          }}
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
-        <span className="text-[12px] text-mute">适用范围</span>
-        <div className="flex flex-wrap gap-1.5">
-          {districts.map((item) => {
-            const checked = shareDistrictIds.includes(item.id)
-            return (
-              <label
-                key={item.id}
-                className={`pill ${checked ? 'bg-accent text-white' : 'cursor-pointer bg-black/[0.04] text-ink hover:bg-black/[0.07]'}`}
+          <Segmented
+            value={kind}
+            disabled={!ready || locked}
+            onChange={(value) => {
+              setKind(value)
+              const latest = sortInitVersions(initVersions)[0]?.id ?? ''
+              const nextVersion = value === 'init' ? draft.current.initVersionId || latest : ''
+              setInitVersionId(nextVersion)
+              if (
+                value === 'init' &&
+                (!title.trim() || title === '未命名脚本' || isDatedDbTitle(title, dbName))
+              ) {
+                const nextTitle = nextDatedDbTitle(dbName, existingTitles)
+                setTitle(nextTitle)
+                schedule({ kind: value, title: nextTitle, initVersionId: nextVersion })
+                return
+              }
+              schedule({ kind: value, initVersionId: nextVersion })
+            }}
+            options={[
+              { value: 'incremental', label: '增量' },
+              { value: 'init', label: '初始化' }
+            ]}
+          />
+          {chromeOpen ? (
+            <>
+              <span className="ed-head-save">
+                {locked ? '已归档' : saveState === 'saving' ? '保存中' : saveState === 'dirty' ? '未保存' : '已保存'}
+              </span>
+              <button
+                className="btn-ghost shrink-0 text-clay"
+                disabled={locked}
+                onClick={async () => {
+                  if (!confirm(`删除脚本「${script.title}」？`)) return
+                  if (timer.current) window.clearTimeout(timer.current)
+                  timer.current = null
+                  const id = script.id
+                  loaded.current = null
+                  await window.api.deleteScript(id)
+                  onDeleted(id)
+                }}
               >
+                删除
+              </button>
+            </>
+          ) : (
+            <span className="ed-head-dist" title={districtText}>
+              {districtText}
+            </span>
+          )}
+          <button
+            className={`ed-head-toggle ${chromeOpen ? 'is-open' : ''}`}
+            type="button"
+            title={chromeOpen ? '收起编辑信息' : '展开编辑信息'}
+            onClick={toggleChrome}
+          >
+            <ChevronIcon dir="down" />
+          </button>
+        </div>
+        <div className={`ed-head-extra ${chromeOpen ? 'is-open' : ''}`} inert={!chromeOpen || undefined}>
+          <div className="ed-head-extra-inner">
+            <div className="flex min-w-0 flex-wrap items-center gap-3 border-b border-line px-5 py-3">
+              {kind === 'init' ? (
+                <label className="flex min-w-0 items-center gap-2 text-[12px] text-mute">
+                  初始化版本
+                  <InitVersionField
+                    versions={initVersions}
+                    value={initVersionId}
+                    disabled={!ready || locked}
+                    onChange={(id) => {
+                      setInitVersionId(id)
+                      schedule({ kind: 'init', initVersionId: id })
+                    }}
+                    onRefresh={onRefresh}
+                    onToast={onToast}
+                  />
+                </label>
+              ) : null}
+              <label className="flex items-center gap-2 text-[12px] text-mute">
+                记录时间
                 <input
-                  type="checkbox"
-                  className="sr-only"
+                  className="field w-auto py-1"
+                  type="datetime-local"
+                  value={recordedAt}
                   disabled={!ready || locked}
-                  checked={checked}
-                  onChange={() => {
-                    if (checked) return
-                    const next = toggleDistrictSelection(item.id, shareDistrictIds, districts, script.districtId)
-                    setShareDistrictIds(next.selectedIds)
-                    schedule({ share: next.share, shareDistrictIds: next.shareDistrictIds })
+                  onChange={(e) => {
+                    setRecordedAt(e.target.value)
+                    schedule({ recordedAt: e.target.value })
                   }}
                 />
-                {item.name}
               </label>
-            )
-          })}
+              <input
+                className="field min-w-[160px] flex-1 py-1"
+                placeholder="备注（可空）"
+                disabled={!ready || locked}
+                value={remark}
+                onChange={(e) => {
+                  setRemark(e.target.value)
+                  schedule({ remark: e.target.value })
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
+              <span className="text-[12px] text-mute">适用范围</span>
+              <div className="flex flex-wrap gap-1.5">
+                {districts.map((item) => {
+                  const checked = shareDistrictIds.includes(item.id)
+                  return (
+                    <label
+                      key={item.id}
+                      className={`pill ${checked ? 'bg-accent text-white' : 'cursor-pointer bg-black/[0.04] text-ink hover:bg-black/[0.07]'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="sr-only"
+                        disabled={!ready || locked}
+                        checked={checked}
+                        onChange={() => {
+                          if (checked) return
+                          const next = toggleDistrictSelection(item.id, shareDistrictIds, districts, script.districtId)
+                          setShareDistrictIds(next.selectedIds)
+                          schedule({ share: next.share, shareDistrictIds: next.shareDistrictIds })
+                        }}
+                      />
+                      {item.name}
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <SqlEditor
@@ -1107,6 +1267,41 @@ function Editor({
         disabled={!ready}
         readOnly={locked}
         placeholder={locked ? '该脚本已归档，右键脚本名称可解锁。' : '在此编写 SQL，关键字会按 Notepad++ 风格着色。'}
+        encoding={script.encoding}
+        systemId={script.systemId}
+        currentId={script.id}
+        reveal={
+          loadedId === script.id && jump && jump.scriptId === script.id
+            ? { start: jump.start, end: jump.end }
+            : null
+        }
+        onRevealed={onJumpHandled}
+        onOpenHit={onOpenHit}
+        onEncoding={async (next, mode) => {
+          try {
+            if (typeof window.api.setScriptEncoding !== 'function') {
+              onToast('请完全退出应用后重新启动，再设置编码')
+              return
+            }
+            if (mode === 'reopen') {
+              const text = await window.api.getScriptContent(script.id, next)
+              await window.api.setScriptEncoding({ id: script.id, encoding: next })
+              setContent(text)
+              draft.current.content = text
+              setSaveState('saved')
+              onToast(`已按 ${encodingLabel(next)} 重新打开`)
+              await onRefresh()
+            } else {
+              await window.api.setScriptEncoding({ id: script.id, encoding: next })
+              await window.api.saveScriptContent({ id: script.id, content: draft.current.content, encoding: next })
+              onToast('已转换编码并保存')
+              await onRefresh()
+            }
+            onRefresh()
+          } catch (err) {
+            onToast(errorMessage(err))
+          }
+        }}
         onChange={(next) => {
           setContent(next)
           schedule({ content: next })

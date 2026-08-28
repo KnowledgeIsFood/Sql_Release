@@ -4,12 +4,14 @@ import {
   MODE_LABEL,
   buildDistrictReleaseIndex,
   formatStamp,
+  initVersionLabelById,
   previewSql,
   scriptAppliesToDistrict,
   shareLabel,
   sortDistricts
 } from '@shared/release'
-import { formatSlashDate } from '../lib/time'
+import { formatMonthDay, formatSlashDate } from '../lib/time'
+import { useSqlColWidth } from '../lib/sqlColWidth'
 import { HighlightedSql } from './HighlightedSql'
 import { Segmented } from './ui'
 
@@ -26,7 +28,7 @@ interface LedgerRow {
   shareText: string
   missing: boolean
   inSelected: boolean
-  releasedDistrictIds: Set<string>
+  releasedByDistrict: Map<string, { releasedAt: string; releaseIds: string[] }>
 }
 
 export function HistoryDrawer({
@@ -50,20 +52,51 @@ export function HistoryDrawer({
   const [districtFilter, setDistrictFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [contents, setContents] = useState<Record<string, string>>({})
+  const sqlCol = useSqlColWidth(open)
 
   const systemDistricts = useMemo(
     () => sortDistricts(state.districts.filter((item) => !systemId || item.systemId === systemId)),
     [state.districts, systemId]
   )
   const releases = useMemo(
-    () => state.releases.filter((item) => !systemId || item.systemId === systemId),
-    [state.releases, systemId]
+    () =>
+      state.releases.filter(
+        (item) =>
+          !systemId ||
+          item.systemId === systemId ||
+          item.systemIds?.includes(systemId) ||
+          item.files.some((file) => file.systemId === systemId || file.scriptIds.some((id) => state.scripts.find((script) => script.id === id)?.systemId === systemId))
+      ),
+    [state.releases, state.scripts, systemId]
   )
   const districtIndex = useMemo(
     () => buildDistrictReleaseIndex(releases, state.users, state.districts),
     [releases, state.users, state.districts]
   )
   const selected = releases.find((item) => item.id === selectedReleaseId) ?? null
+  const selectedByScript = useMemo(() => {
+    const map = new Map<string, Set<string>>()
+    if (!selected) return map
+    const userMap = new Map(state.users.map((item) => [item.id, item]))
+    const nameToId = new Map(state.districts.map((item) => [item.name, item.id]))
+    for (const file of selected.files) {
+      const districtId = file.districtId || userMap.get(file.userId)?.districtId || nameToId.get(file.districtName)
+      if (!districtId) continue
+      for (const scriptId of file.scriptIds) {
+        const set = map.get(scriptId) ?? new Set<string>()
+        set.add(districtId)
+        map.set(scriptId, set)
+      }
+    }
+    return map
+  }, [selected, state.users, state.districts])
+  const selectedDistrictIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const ids of selectedByScript.values()) {
+      for (const id of ids) set.add(id)
+    }
+    return set
+  }, [selectedByScript])
 
   useEffect(() => {
     if (!open) return
@@ -99,7 +132,7 @@ export function HistoryDrawer({
         shareText: shareLabel(script, systemDistricts),
         missing: false,
         inSelected: selectedIds.has(script.id),
-        releasedDistrictIds: districtIndex.get(script.id) ?? new Set()
+        releasedByDistrict: districtIndex.get(script.id) ?? new Map()
       })
     }
 
@@ -119,7 +152,7 @@ export function HistoryDrawer({
             shareText: file.districtName,
             missing: true,
             inSelected: true,
-            releasedDistrictIds: districtIndex.get(scriptId) ?? new Set()
+            releasedByDistrict: districtIndex.get(scriptId) ?? new Map()
           })
         })
       })
@@ -132,7 +165,9 @@ export function HistoryDrawer({
     const keyword = query.trim().toLowerCase()
     return allRows.filter((row) => {
       const releasedHere =
-        districtFilter === 'all' ? row.releasedDistrictIds.size > 0 : row.releasedDistrictIds.has(districtFilter)
+        districtFilter === 'all'
+          ? row.releasedByDistrict.size > 0
+          : row.releasedByDistrict.has(districtFilter)
       if (statusFilter === 'released' && !releasedHere) return false
       if (statusFilter === 'pending' && releasedHere) return false
       if (!keyword) return true
@@ -147,10 +182,11 @@ export function HistoryDrawer({
   }, [allRows, statusFilter, districtFilter, query, contents])
 
   const releasedCount = allRows.filter((row) =>
-    districtFilter === 'all' ? row.releasedDistrictIds.size > 0 : row.releasedDistrictIds.has(districtFilter)
+    districtFilter === 'all' ? row.releasedByDistrict.size > 0 : row.releasedByDistrict.has(districtFilter)
   ).length
   const pendingCount = allRows.length - releasedCount
   const colCount = 5 + systemDistricts.length
+  const ledgerWidth = 108 + 200 + sqlCol.width + 120 + systemDistricts.length * 96
 
   const contentStamp = useMemo(
     () =>
@@ -163,7 +199,9 @@ export function HistoryDrawer({
 
   useEffect(() => {
     if (!open) return
-    const ids = [...new Set(allRows.map((row) => row.scriptId).filter(Boolean) as string[])]
+    const ids = [
+      ...new Set(allRows.filter((row) => row.scriptId && !row.missing).map((row) => row.scriptId as string))
+    ]
     if (!ids.length) {
       setContents({})
       return
@@ -231,7 +269,7 @@ export function HistoryDrawer({
           <div>
             <h2 className="font-serif text-[22px]">上线履历</h2>
             <p className="mt-1 text-[12px] text-mute">
-              可查看本系统全部区县。绿色格子表示该区县已上线该脚本，点选批次可对照本次导出。
+              点选批次后，本次导出的区县格子会加深高亮，并标出上线日期。绿色浅底表示此前已在其他批次上过。
             </p>
           </div>
           <button className="btn-ghost" onClick={onClose}>
@@ -256,7 +294,15 @@ export function HistoryDrawer({
               >
                 <div className="truncate text-[13px] font-medium">{item.name}</div>
                 <div className="mt-1 text-[11px] text-mute">
-                  {MODE_LABEL[item.mode]} · {formatStamp(item.releasedAt, 'display')} · {count} 条
+                  {item.mode === 'init'
+                    ? `初始化 ${initVersionLabelById(state.initVersions, item.initVersionId) || item.initVersionName || ''}`
+                    : MODE_LABEL[item.mode]}{' '}
+                  · {formatStamp(item.releasedAt, 'display')} · {count} 条
+                </div>
+                <div className="mt-1 truncate text-[11px] text-accent">
+                  {item.mode === 'init'
+                    ? item.files.map((file) => file.systemName || file.dbName).filter(Boolean).join('、') || '跨系统初始化'
+                    : [...new Set(item.files.map((file) => file.districtName).filter(Boolean))].join('、') || '区县未记录'}
                 </div>
               </button>
             )
@@ -313,15 +359,21 @@ export function HistoryDrawer({
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto px-4 pb-6">
-          <table className="ledger">
+          <table
+            className="ledger"
+            style={{ width: ledgerWidth, ['--sql-col-w' as string]: `${sqlCol.width}px` }}
+          >
             <thead>
               <tr>
-                <th className="w-[108px]">修改日期</th>
-                <th className="w-[200px]">标题</th>
-                <th>修改内容</th>
-                <th className="w-[120px]">库名</th>
+                <th className="col-date">修改日期</th>
+                <th className="col-title">标题</th>
+                <th className="col-sql">
+                  修改内容
+                  <span className="col-resizer" onPointerDown={sqlCol.startResize} title="拖动调整宽度" />
+                </th>
+                <th className="col-db">库名</th>
                 {systemDistricts.map((item) => (
-                  <th key={item.id} className="cell-dist">
+                  <th key={item.id} className={`cell-dist ${selectedDistrictIds.has(item.id) ? 'is-batch' : ''}`}>
                     {item.name}
                   </th>
                 ))}
@@ -334,8 +386,8 @@ export function HistoryDrawer({
                 return (
                   <Fragment key={row.key}>
                     <tr className={isOpen ? 'is-open' : ''} onClick={() => setExpandedId(isOpen ? null : row.key)}>
-                      <td>{formatSlashDate(row.recordedAt)}</td>
-                      <td>
+                      <td className="col-date">{formatSlashDate(row.recordedAt)}</td>
+                      <td className="col-title">
                         <div className="font-medium">
                           {row.title}
                           {row.inSelected ? <span className="ml-1 text-[10px] text-accent">本批次</span> : null}
@@ -345,7 +397,7 @@ export function HistoryDrawer({
                           {row.missing ? ' · 脚本已删除' : ''}
                         </div>
                       </td>
-                      <td>
+                      <td className="col-sql">
                         <pre className="ledger-sql">
                           {row.missing
                             ? '脚本已删除，无法查看原文。'
@@ -354,14 +406,30 @@ export function HistoryDrawer({
                               : previewSql(sql || '', 4)}
                         </pre>
                       </td>
-                      <td>
+                      <td className="col-db">
                         <div className="font-mono text-[12px]">{row.dbName || '-'}</div>
                       </td>
                       {systemDistricts.map((item) => {
-                        const on = row.releasedDistrictIds.has(item.id)
+                        const record = row.releasedByDistrict.get(item.id)
+                        const inBatch = Boolean(row.scriptId && selectedByScript.get(row.scriptId)?.has(item.id))
+                        const on = Boolean(record) || inBatch
+                        const at = inBatch && selected ? selected.releasedAt : record?.releasedAt
                         return (
-                          <td key={item.id} className={`cell-dist ${on ? 'cell-on' : 'cell-off'}`}>
-                            {on ? '已上线' : ''}
+                          <td
+                            key={item.id}
+                            className={`cell-dist ${on ? 'cell-on' : 'cell-off'} ${inBatch ? 'is-batch' : ''}`}
+                            title={
+                              on && at
+                                ? `${inBatch ? '本批次上线' : '已上线'} ${formatSlashDate(at)}`
+                                : undefined
+                            }
+                          >
+                            {on ? (
+                              <>
+                                <span>已上线</span>
+                                {at ? <small>{formatMonthDay(at)}</small> : null}
+                              </>
+                            ) : null}
                           </td>
                         )
                       })}

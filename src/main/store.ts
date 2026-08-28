@@ -14,16 +14,21 @@ import type {
   AppState,
   DbUser,
   District,
+  InitVersion,
   Release,
   ReleaseParams,
   Script,
   ScriptKind,
+  ScriptSearchHit,
   ScriptShare,
   System
 } from '@shared/types'
+import { normalizeEncoding, type ScriptEncoding } from '@shared/encoding'
+import { decodeBuffer, detectEncoding, encodeText } from './textEncoding'
 import {
   ALL_DISTRICT_CODE,
   ALL_DISTRICT_NAME,
+  buildInitReleaseFiles,
   buildMergedSql,
   buildReleaseFiles,
   collectShareWarnings,
@@ -31,6 +36,7 @@ import {
   isAllDistrict,
   safeFileName,
   selectScripts,
+  targetDistrictIds,
   uniqueSqlFileName
 } from '@shared/release'
 
@@ -39,7 +45,16 @@ const EMPTY: AppState = {
   districts: [],
   users: [],
   scripts: [],
-  releases: []
+  releases: [],
+  initVersions: []
+}
+
+function uniqueDirName(parent: string, base: string): string {
+  const stem = base.trim() || 'export'
+  if (!existsSync(join(parent, stem))) return stem
+  let index = 1
+  while (existsSync(join(parent, `${stem}_${index}`))) index++
+  return `${stem}_${index}`
 }
 
 function nowIso(): string {
@@ -48,6 +63,16 @@ function nowIso(): string {
 
 function id(): string {
   return crypto.randomUUID()
+}
+
+function hitPreview(line: string, matchStart: number, matchLen: number, max = 120): string {
+  const raw = line.replace(/\t/g, ' ')
+  if (raw.length <= max) return raw
+  const pad = Math.max(0, Math.floor((max - matchLen) / 2))
+  let from = Math.max(0, matchStart - pad)
+  let to = Math.min(raw.length, from + max)
+  from = Math.max(0, to - max)
+  return `${from > 0 ? '…' : ''}${raw.slice(from, to)}${to < raw.length ? '…' : ''}`
 }
 
 export class Store {
@@ -311,6 +336,7 @@ export class Store {
     content?: string
     share?: ScriptShare
     shareDistrictIds?: string[]
+    initVersionId?: string | null
   }): Script {
     const user = this.requireUser(input.userId)
     const title = input.title.trim()
@@ -325,12 +351,14 @@ export class Store {
       userId: user.id,
       title,
       kind: input.kind,
+      initVersionId: input.kind === 'init' ? input.initVersionId || null : null,
       remark: input.remark?.trim() ?? '',
       recordedAt: input.recordedAt || ts,
       sortOrder,
       archived: false,
       share: input.share || 'all',
       shareDistrictIds: input.share === 'selected' ? input.shareDistrictIds ?? [] : [],
+      encoding: 'utf-8',
       createdAt: ts,
       updatedAt: ts
     }
@@ -348,6 +376,7 @@ export class Store {
     recordedAt?: string
     share?: ScriptShare
     shareDistrictIds?: string[]
+    initVersionId?: string | null
   }): Script {
     const item = this.requireScript(input.id)
     this.assertWritable(item)
@@ -355,6 +384,7 @@ export class Store {
     if (!title) throw new Error('请填写脚本标题')
     item.title = title
     item.kind = input.kind
+    item.initVersionId = input.kind === 'init' ? input.initVersionId || null : null
     item.remark = input.remark?.trim() ?? ''
     if (input.recordedAt) item.recordedAt = input.recordedAt
     if (input.share) {
@@ -379,20 +409,75 @@ export class Store {
     this.saveMeta()
   }
 
-  getScriptContent(scriptId: string): string {
-    this.requireScript(scriptId)
+  getScriptContent(scriptId: string, encoding?: ScriptEncoding): string {
+    if (!this.state.scripts.some((item) => item.id === scriptId)) return ''
     const path = this.scriptPath(scriptId)
     if (!existsSync(path)) return ''
-    return readFileSync(path, 'utf8')
+    const buf = readFileSync(path)
+    const item = this.state.scripts.find((s) => s.id === scriptId)
+    const used = encoding || item?.encoding || detectEncoding(buf)
+    return decodeBuffer(buf, used).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   }
 
-  saveScriptContent(input: { id: string; content: string }): Script {
+  saveScriptContent(input: { id: string; content: string; encoding?: ScriptEncoding }): Script {
     const item = this.requireScript(input.id)
     this.assertWritable(item)
-    this.writeScriptFile(item.id, input.content)
+    if (input.encoding) item.encoding = normalizeEncoding(input.encoding)
+    this.writeScriptFile(item.id, input.content, item.encoding)
     item.updatedAt = nowIso()
     this.saveMeta()
     return item
+  }
+
+  setScriptEncoding(input: { id: string; encoding: ScriptEncoding }): Script {
+    const item = this.requireScript(input.id)
+    item.encoding = normalizeEncoding(input.encoding)
+    item.updatedAt = nowIso()
+    this.saveMeta()
+    return item
+  }
+
+  searchScripts(input: {
+    systemId: string
+    query: string
+    matchCase?: boolean
+    wholeWord?: boolean
+  }): ScriptSearchHit[] {
+    const query = input.query
+    if (!query) return []
+    const hits: ScriptSearchHit[] = []
+    const scripts = this.state.scripts.filter((item) => item.systemId === input.systemId)
+    for (const script of scripts) {
+      const content = this.getScriptContent(script.id)
+      const hay = input.matchCase ? content : content.toLowerCase()
+      const needle = input.matchCase ? query : query.toLowerCase()
+      let from = 0
+      while (from <= hay.length - needle.length) {
+        const index = hay.indexOf(needle, from)
+        if (index < 0) break
+        const leftOk = !input.wholeWord || !/[A-Za-z0-9_\u4e00-\u9fff]/.test(content[index - 1] ?? '')
+        const rightOk = !input.wholeWord || !/[A-Za-z0-9_\u4e00-\u9fff]/.test(content[index + needle.length] ?? '')
+        if (leftOk && rightOk) {
+          const pre = content.slice(0, index)
+          const lines = pre.split('\n')
+          const lineStart = content.lastIndexOf('\n', index - 1) + 1
+          let lineEnd = content.indexOf('\n', index)
+          if (lineEnd < 0) lineEnd = content.length
+          const line = content.slice(lineStart, lineEnd)
+          hits.push({
+            scriptId: script.id,
+            title: script.title,
+            start: index,
+            end: index + query.length,
+            line: lines.length,
+            preview: hitPreview(line, index - lineStart, query.length)
+          })
+          if (hits.length >= 200) return hits
+        }
+        from = index + 1
+      }
+    }
+    return hits
   }
 
   setScriptArchived(input: { id: string; archived: boolean }): Script {
@@ -427,11 +512,92 @@ export class Store {
     return created
   }
 
+  createInitVersion(input: { name: string; remark?: string }): InitVersion {
+    const name = input.name.trim()
+    if (!name) throw new Error('请填写版本名称')
+    if (this.state.initVersions.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error('该版本名称已存在')
+    }
+    const item: InitVersion = {
+      id: id(),
+      name,
+      remark: input.remark?.trim() ?? '',
+      createdAt: nowIso()
+    }
+    this.state.initVersions.unshift(item)
+    this.saveMeta()
+    return item
+  }
+
+  updateInitVersion(input: { id: string; name: string; remark?: string }): InitVersion {
+    const item = this.state.initVersions.find((version) => version.id === input.id)
+    if (!item) throw new Error('初始化版本不存在')
+    const name = input.name.trim()
+    if (!name) throw new Error('请填写版本名称')
+    if (
+      this.state.initVersions.some(
+        (version) => version.id !== item.id && version.name.toLowerCase() === name.toLowerCase()
+      )
+    ) {
+      throw new Error('该版本名称已存在')
+    }
+    item.name = name
+    item.remark = input.remark?.trim() ?? ''
+    this.saveMeta()
+    return item
+  }
+
+  deleteInitVersion(versionId: string): void {
+    if (this.state.scripts.some((script) => script.initVersionId === versionId)) {
+      throw new Error('还有脚本使用该版本，请先改脚本再删')
+    }
+    const before = this.state.initVersions.length
+    this.state.initVersions = this.state.initVersions.filter((item) => item.id !== versionId)
+    if (this.state.initVersions.length === before) throw new Error('初始化版本不存在')
+    this.saveMeta()
+  }
+
+  private requireInitVersion(id: string): InitVersion {
+    const item = this.state.initVersions.find((version) => version.id === id)
+    if (!item) throw new Error('请选择初始化版本')
+    return item
+  }
+
   previewRelease(params: ReleaseParams) {
+    if (params.mode === 'init') {
+      if (!params.initVersionId) {
+        return { files: [], scriptCount: 0, warnings: ['请选择初始化版本'], systemName: '' }
+      }
+      const version = this.requireInitVersion(params.initVersionId)
+      const scripts = selectScripts(this.state, params)
+      const files = buildInitReleaseFiles(
+        scripts,
+        this.state.systems,
+        this.state.users,
+        version.name,
+        params.initFileOrder
+      )
+      const warnings: string[] = []
+      if (!files.length) warnings.push('该版本下没有可导出的初始化脚本')
+      return {
+        files,
+        scriptCount: scripts.length,
+        warnings,
+        systemName: version.name
+      }
+    }
+
     const system = this.requireSystem(params.systemId)
     const scripts = selectScripts(this.state, params)
-    const users = this.state.users.filter((u) => u.systemId === params.systemId)
     const districts = this.state.districts.filter((d) => d.systemId === params.systemId)
+    for (const script of scripts) {
+      let targets = targetDistrictIds(script, districts)
+      if (params.districtId) targets = targets.filter((id) => id === params.districtId)
+      for (const districtId of targets) {
+        this.ensureDefaultUser(params.systemId, districtId)
+      }
+    }
+    const users = this.state.users.filter((u) => u.systemId === params.systemId)
     const files = buildReleaseFiles(
       scripts,
       users,
@@ -451,17 +617,21 @@ export class Store {
   }
 
   executeRelease(params: ReleaseParams): Release {
-    const system = this.requireSystem(params.systemId)
     const name = params.name.trim()
     if (!name) throw new Error('请填写上线标记')
     const releasedAt = params.releasedAt || nowIso()
     const preview = this.previewRelease({ ...params, releasedAt })
-    if (!preview.files.length) throw new Error('当前条件下没有可导出的脚本')
+    if (!preview.files.length) throw new Error(preview.warnings[0] || '当前条件下没有可导出的脚本')
 
-    const folderName = `${formatStamp(releasedAt, 'folder')}-${safeFileName(name)}`
-    const exportPath = params.exportPath?.trim()
-      ? join(params.exportPath.trim(), folderName)
-      : join(this.config.dataDir, 'exports', folderName)
+    const initVersion = params.mode === 'init' && params.initVersionId ? this.requireInitVersion(params.initVersionId) : null
+    const system = params.mode === 'init' ? this.state.systems.find((item) => item.id === params.systemId) : this.requireSystem(params.systemId)
+    const parentDir = params.exportPath?.trim() || join(this.config.dataDir, 'exports')
+    const folderBase =
+      params.mode === 'init' && initVersion
+        ? safeFileName(initVersion.name)
+        : `${formatStamp(releasedAt, 'folder')}-${safeFileName(name)}`
+    mkdirSync(parentDir, { recursive: true })
+    const exportPath = join(parentDir, uniqueDirName(parentDir, folderBase))
     mkdirSync(exportPath, { recursive: true })
     const usedOnDisk = new Set<string>()
     const existsOnDisk = (fileName: string) => existsSync(join(exportPath, fileName))
@@ -470,7 +640,7 @@ export class Store {
     const writtenFiles = []
 
     for (const file of preview.files) {
-      const user = this.requireUser(file.userId)
+      const user = file.userId ? this.state.users.find((item) => item.id === file.userId) : undefined
       const scripts = file.scriptIds.map((scriptId) => {
         const meta = this.requireScript(scriptId)
         return {
@@ -481,12 +651,13 @@ export class Store {
           content: this.getScriptContent(scriptId)
         }
       })
+      const fileSystem = file.systemId ? this.state.systems.find((item) => item.id === file.systemId) : system
       const sql = buildMergedSql({
-        systemName: system.name,
+        systemName: file.systemName || fileSystem?.name || system?.name || '',
         districtName: file.districtName || district?.name || '',
-        userName: user.name,
-        dbName: system.dbName || user.dbName,
-        releaseName: name,
+        userName: user?.name || file.userName || '',
+        dbName: file.dbName || fileSystem?.dbName || system?.dbName || '',
+        releaseName: initVersion ? `初始化 ${initVersion.name}` : name,
         mode: params.mode,
         rangeFrom: params.rangeFrom,
         rangeTo: params.rangeTo,
@@ -498,13 +669,19 @@ export class Store {
       writtenFiles.push({ ...file, fileName })
     }
 
+    const involved = Array.from(
+      new Set(writtenFiles.map((file) => file.systemId).filter((id): id is string => Boolean(id)))
+    )
     const release: Release = {
       id: id(),
-      systemId: system.id,
-      systemName: system.name,
-      districtId: params.districtId ?? null,
+      systemId: system?.id || involved[0] || params.systemId,
+      systemName: system?.name || initVersion?.name || '',
+      districtId: params.mode === 'init' ? null : params.districtId ?? null,
       name,
       mode: params.mode,
+      initVersionId: initVersion?.id,
+      initVersionName: initVersion?.name,
+      systemIds: involved,
       rangeFrom: params.rangeFrom,
       rangeTo: params.rangeTo,
       releasedAt,
@@ -617,7 +794,8 @@ export class Store {
           ...item,
           sortOrder: typeof item.sortOrder === 'number' ? item.sortOrder : Number.NaN
         })),
-        releases: parsed.releases ?? []
+        releases: parsed.releases ?? [],
+        initVersions: parsed.initVersions ?? []
       }
     } catch {
       return structuredClone(EMPTY)
@@ -639,8 +817,9 @@ export class Store {
     return join(this.config.dataDir, 'scripts', `${scriptId}.sql`)
   }
 
-  private writeScriptFile(scriptId: string, content: string): void {
-    writeFileSync(this.scriptPath(scriptId), content, 'utf8')
+  private writeScriptFile(scriptId: string, content: string, encoding?: ScriptEncoding): void {
+    const item = this.state.scripts.find((s) => s.id === scriptId)
+    writeFileSync(this.scriptPath(scriptId), encodeText(content, encoding || item?.encoding))
   }
 
   private removeScriptFile(scriptId: string): void {

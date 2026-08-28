@@ -1,10 +1,12 @@
 import type {
   AppConfig,
   AppState,
+  InitVersion,
   Release,
   ReleaseParams,
   Script,
   ScriptKind,
+  ScriptSearchHit,
   ScriptShare
 } from './types'
 
@@ -42,6 +44,7 @@ export interface DesktopApi {
     content?: string
     share?: ScriptShare
     shareDistrictIds?: string[]
+    initVersionId?: string | null
   }) => Promise<Script>
   updateScript: (payload: {
     id: string
@@ -51,12 +54,23 @@ export interface DesktopApi {
     recordedAt?: string
     share?: ScriptShare
     shareDistrictIds?: string[]
+    initVersionId?: string | null
   }) => Promise<Script>
   deleteScript: (id: string) => Promise<unknown>
-  getScriptContent: (id: string) => Promise<string>
-  saveScriptContent: (payload: { id: string; content: string }) => Promise<Script>
+  getScriptContent: (id: string, encoding?: import('./encoding').ScriptEncoding) => Promise<string>
+  saveScriptContent: (payload: { id: string; content: string; encoding?: import('./encoding').ScriptEncoding }) => Promise<Script>
+  setScriptEncoding: (payload: { id: string; encoding: import('./encoding').ScriptEncoding }) => Promise<Script>
+  searchScripts: (payload: {
+    systemId: string
+    query: string
+    matchCase?: boolean
+    wholeWord?: boolean
+  }) => Promise<ScriptSearchHit[]>
   setScriptArchived: (payload: { id: string; archived: boolean }) => Promise<Script>
   importScripts: (userId: string) => Promise<Script[]>
+  createInitVersion: (payload: { name: string; remark?: string }) => Promise<InitVersion>
+  updateInitVersion: (payload: { id: string; name: string; remark?: string }) => Promise<InitVersion>
+  deleteInitVersion: (id: string) => Promise<unknown>
   previewRelease: (payload: ReleaseParams) => Promise<unknown>
   executeRelease: (payload: ReleaseParams) => Promise<Release>
   deleteRelease: (id: string) => Promise<unknown>

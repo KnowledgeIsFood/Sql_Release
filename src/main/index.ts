@@ -8,15 +8,17 @@ const isDev = !app.isPackaged
 let store: Store
 
 function createWindow(): void {
+  const icon = join(__dirname, '../../build/icon.ico')
   const win = new BrowserWindow({
-    width: 1320,
-    height: 880,
+    width: 980,
+    height: 680,
     minWidth: 980,
     minHeight: 680,
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#f3efe6',
     title: 'SQL 上线簿',
+    icon: existsSync(icon) ? icon : undefined,
     webPreferences: {
       preload: existsSync(join(__dirname, '../preload/index.mjs'))
         ? join(__dirname, '../preload/index.mjs')
@@ -108,6 +110,7 @@ app.whenReady().then(() => {
             content?: string
             share?: 'current' | 'all' | 'selected'
             shareDistrictIds?: string[]
+            initVersionId?: string | null
           }
         )
       case 'updateScript':
@@ -120,18 +123,39 @@ app.whenReady().then(() => {
             recordedAt?: string
             share?: 'current' | 'all' | 'selected'
             shareDistrictIds?: string[]
+            initVersionId?: string | null
           }
         )
       case 'deleteScript':
         return store.deleteScript(payload as string)
       case 'getScriptContent':
+        if (payload && typeof payload === 'object' && 'id' in (payload as object)) {
+          const body = payload as { id: string; encoding?: import('@shared/encoding').ScriptEncoding }
+          return store.getScriptContent(body.id, body.encoding)
+        }
         return store.getScriptContent(payload as string)
       case 'saveScriptContent':
-        return store.saveScriptContent(payload as { id: string; content: string })
+        return store.saveScriptContent(
+          payload as { id: string; content: string; encoding?: import('@shared/encoding').ScriptEncoding }
+        )
+      case 'setScriptEncoding':
+        return store.setScriptEncoding(
+          payload as { id: string; encoding: import('@shared/encoding').ScriptEncoding }
+        )
+      case 'searchScripts':
+        return store.searchScripts(
+          payload as { systemId: string; query: string; matchCase?: boolean; wholeWord?: boolean }
+        )
       case 'setScriptArchived':
         return store.setScriptArchived(payload as { id: string; archived: boolean })
       case 'importScripts':
         return store.importScripts(payload as string)
+      case 'createInitVersion':
+        return store.createInitVersion(payload as { name: string; remark?: string })
+      case 'updateInitVersion':
+        return store.updateInitVersion(payload as { id: string; name: string; remark?: string })
+      case 'deleteInitVersion':
+        return store.deleteInitVersion(payload as string)
       case 'previewRelease':
         return store.previewRelease(payload as import('@shared/types').ReleaseParams)
       case 'executeRelease':

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { AppConfig } from '@shared/types'
 import { errorMessage } from '../lib/time'
-import { Modal } from './ui'
+import { HelpChangelog, HelpManual } from './HelpManual'
+import { Modal, Segmented } from './ui'
+
+type SettingsTab = 'data' | 'manual' | 'changelog'
 
 export function SettingsDialog({
   open,
@@ -17,6 +20,7 @@ export function SettingsDialog({
   onToast: (msg: string) => void
 }) {
   const [path, setPath] = useState(config?.dataDir ?? '')
+  const [tab, setTab] = useState<SettingsTab>('data')
 
   useEffect(() => {
     if (open) setPath(config?.dataDir ?? '')
@@ -52,41 +56,56 @@ export function SettingsDialog({
     }
   }
 
+  const subtitle =
+    tab === 'data' ? '本机数据存放位置。' : tab === 'manual' ? '分章目录对照功能，可随时回来查。' : '每次改动都会记在这里。'
+
   return (
-    <Modal open={open} onClose={onClose} wide title="设置" subtitle="本机数据存放位置。">
-      <section>
-        <h3 className="mb-1 text-[13px] font-medium">数据目录</h3>
-        <p className="mb-3 text-[12px] leading-5 text-mute">
-          脚本、系统和上线记录都保存在这个文件夹。改目录后立即生效，不会自动搬移旧文件。
-        </p>
-        <label>
-          <span className="label">当前目录</span>
-          <textarea
-            className="field min-h-[72px] resize-y font-mono text-[12px] leading-5"
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            spellCheck={false}
-          />
-        </label>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button className="btn-primary" type="button" onClick={pickFolder}>
-            选择文件夹
-          </button>
-          <button className="btn-line" type="button" onClick={() => apply(path)}>
-            使用上方路径
-          </button>
-          <button className="btn-line" type="button" disabled={!path} onClick={() => window.api.openPath(path)}>
-            打开目录
-          </button>
-          <button className="btn-ghost" type="button" onClick={restoreDefault}>
-            恢复默认
-          </button>
-        </div>
-        <div className="mt-4 rounded-xl border border-line bg-white/70 p-4 text-[12px] leading-6 text-mute">
-          <p>默认位置：文档\SQL上线簿</p>
-          <p>备份或发给朋友时，把整个数据文件夹拷走即可。对方在本页选择该文件夹后，就能看到同样的系统和脚本。</p>
-        </div>
-      </section>
+    <Modal open={open} onClose={onClose} xl title="设置" subtitle={subtitle}>
+      <div className="mb-4">
+        <Segmented
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'data', label: '数据目录' },
+            { value: 'manual', label: '使用手册' },
+            { value: 'changelog', label: '更新记录' }
+          ]}
+        />
+      </div>
+
+      {tab === 'data' ? (
+        <section>
+          <h3 className="mb-1 text-[13px] font-medium">数据目录</h3>
+          <p className="mb-3 text-[12px] leading-5 text-mute">
+            脚本、系统和上线记录都保存在这个文件夹。改目录后立即生效，不会自动搬移旧文件。
+          </p>
+          <label>
+            <span className="label">当前目录</span>
+            <textarea
+              className="field min-h-[72px] resize-y font-mono text-[12px] leading-5"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button className="btn-primary" type="button" onClick={pickFolder}>
+              选择文件夹
+            </button>
+            <button className="btn-line" type="button" onClick={() => apply(path)}>
+              使用上方路径
+            </button>
+            <button className="btn-line" type="button" disabled={!path} onClick={() => window.api.openPath(path)}>
+              打开目录
+            </button>
+            <button className="btn-ghost" type="button" onClick={restoreDefault}>
+              恢复默认
+            </button>
+          </div>
+        </section>
+      ) : (
+        <HelpPane tab={tab} />
+      )}
 
       <div className="mt-6 flex justify-end">
         <button className="btn-ghost" type="button" onClick={onClose}>
@@ -95,4 +114,8 @@ export function SettingsDialog({
       </div>
     </Modal>
   )
+}
+
+function HelpPane({ tab }: { tab: Exclude<SettingsTab, 'data'> }) {
+  return tab === 'manual' ? <HelpManual /> : <HelpChangelog />
 }

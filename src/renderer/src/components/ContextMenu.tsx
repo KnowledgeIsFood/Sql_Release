@@ -1,4 +1,4 @@
-import { ReactNode, useEffect } from 'react'
+import { ReactNode, useEffect, useRef } from 'react'
 
 export function ContextMenu({
   x,
@@ -11,23 +11,34 @@ export function ContextMenu({
   onClose: () => void
   children: ReactNode
 }) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
   useEffect(() => {
+    const close = () => onCloseRef.current()
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      if (rootRef.current?.contains(event.target as Node)) return
+      close()
+    }
     const timer = window.setTimeout(() => {
-      window.addEventListener('click', onClose)
-      window.addEventListener('scroll', onClose, true)
+      window.addEventListener('pointerdown', onPointerDown, true)
+      window.addEventListener('scroll', close, true)
     }, 0)
     return () => {
       window.clearTimeout(timer)
-      window.removeEventListener('click', onClose)
-      window.removeEventListener('scroll', onClose, true)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('scroll', close, true)
     }
-  }, [onClose])
+  }, [])
 
   const left = Math.min(x, window.innerWidth - 180)
   const top = Math.min(y, window.innerHeight - 120)
 
   return (
     <div
+      ref={rootRef}
       className="fixed z-[60] min-w-[148px] overflow-hidden rounded-xl border border-line bg-sheet py-1 shadow-card"
       style={{ left, top }}
       onClick={(e) => e.stopPropagation()}

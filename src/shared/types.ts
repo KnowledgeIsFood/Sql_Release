@@ -1,3 +1,6 @@
+import type { ScriptEncoding } from './encoding'
+export type { ScriptEncoding }
+
 export type ScriptKind = 'incremental' | 'init'
 export type ReleaseMode = 'range' | 'full' | 'init'
 export type ScriptShare = 'current' | 'all' | 'selected'
@@ -28,6 +31,13 @@ export interface DbUser {
   createdAt: string
 }
 
+export interface InitVersion {
+  id: string
+  name: string
+  remark: string
+  createdAt: string
+}
+
 export interface Script {
   id: string
   systemId: string
@@ -35,12 +45,14 @@ export interface Script {
   userId: string
   title: string
   kind: ScriptKind
+  initVersionId?: string | null
   remark: string
   recordedAt: string
   sortOrder: number
   archived?: boolean
   share?: ScriptShare
   shareDistrictIds?: string[]
+  encoding?: ScriptEncoding
   createdAt: string
   updatedAt: string
 }
@@ -54,6 +66,9 @@ export interface ReleaseFile {
   fileName: string
   scriptIds: string[]
   scriptTitles: string[]
+  systemId?: string
+  systemName?: string
+  execOrder?: number
 }
 
 export interface Release {
@@ -63,6 +78,9 @@ export interface Release {
   districtId: string | null
   name: string
   mode: ReleaseMode
+  initVersionId?: string
+  initVersionName?: string
+  systemIds?: string[]
   rangeFrom?: string
   rangeTo?: string
   releasedAt: string
@@ -77,6 +95,7 @@ export interface AppState {
   users: DbUser[]
   scripts: Script[]
   releases: Release[]
+  initVersions: InitVersion[]
 }
 
 export interface AppConfig {
@@ -88,12 +107,23 @@ export interface ReleaseParams {
   districtId?: string | null
   name: string
   mode: ReleaseMode
+  initVersionId?: string
+  initFileOrder?: string[]
   rangeFrom?: string
   rangeTo?: string
   releasedAt: string
   exportPath?: string
   remark?: string
   scriptIds?: string[]
+}
+
+export interface ScriptSearchHit {
+  scriptId: string
+  title: string
+  start: number
+  end: number
+  line: number
+  preview: string
 }
 
 export interface ReleasePreview {

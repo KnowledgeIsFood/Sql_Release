@@ -14,6 +14,7 @@ files:
   - '!start.bat'
   - '!pack.bat'
 win:
+  icon: build/icon.ico
   target:
     - nsis
     - portable
@@ -26,6 +27,9 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: SQL上线簿
   artifactName: SQL上线簿-安装包-${version}.exe
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
 portable:
   artifactName: SQL上线簿-便携版-${version}.exe
 npmRebuild: false

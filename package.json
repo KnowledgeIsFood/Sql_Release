@@ -1,6 +1,6 @@
 {
   "name": "sql-release",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "本机 SQL 脚本记录与上线发包",
   "main": "./out/main/index.js",
   "author": "sql-release",
