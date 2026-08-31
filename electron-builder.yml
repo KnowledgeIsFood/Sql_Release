@@ -1,0 +1,35 @@
+appId: com.sqlrelease.app
+productName: SQL上线簿
+copyright: SQL Release
+asar: true
+directories:
+  output: dist
+files:
+  - 'out/**'
+  - 'package.json'
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!electron.vite.config.*'
+  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!start.bat'
+  - '!pack.bat'
+win:
+  icon: build/icon.ico
+  target:
+    - nsis
+    - portable
+  artifactName: SQLRelease-${version}-${os}-${arch}.${ext}
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SQL上线簿
+  artifactName: SQL上线簿-安装包-${version}.exe
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+portable:
+  artifactName: SQL上线簿-便携版-${version}.exe
+npmRebuild: false
