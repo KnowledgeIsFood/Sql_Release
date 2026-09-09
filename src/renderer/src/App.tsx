@@ -116,6 +116,14 @@ export default function App() {
     () => buildScriptReleaseIndex(state.releases.filter((item) => !systemId || item.systemId === systemId)),
     [state.releases, systemId]
   )
+  const pendingSystemIds = useMemo(() => {
+    const released = buildScriptReleaseIndex(state.releases)
+    const pending = new Set<string>()
+    for (const script of state.scripts) {
+      if (!released.has(script.id)) pending.add(script.systemId)
+    }
+    return pending
+  }, [state.releases, state.scripts])
 
   const systemReorder = useHoldReorder({
     ids: state.systems.map((item) => item.id),
@@ -449,6 +457,7 @@ export default function App() {
                 const lifting = systemReorder.press?.id === item.id
                 const dragging = lifting && systemReorder.press?.phase === 'drag'
                 const shift = systemReorder.shiftFor(index)
+                const hasPending = pendingSystemIds.has(item.id)
                 return (
                   <button
                     key={item.id}
@@ -471,9 +480,9 @@ export default function App() {
                       item.id === systemId && !dragging ? 'is-active' : ''
                     } ${lifting && systemReorder.press?.phase === 'hold' ? 'is-pressing' : ''} ${
                       dragging ? 'is-slot' : ''
-                    }`}
+                    } ${hasPending ? 'has-pending' : ''}`}
                     style={{ transform: `translateY(${shift}px)` }}
-                    title="长按拖动调整顺序，右键可编辑或删除"
+                    title={hasPending ? '有未上线脚本。长按拖动调整顺序，右键可编辑或删除' : '长按拖动调整顺序，右键可编辑或删除'}
                   >
                     <div className="truncate text-[13px] font-medium">{item.name}</div>
                     <div className="mt-0.5 truncate font-mono text-[11px] text-mute">
@@ -507,8 +516,8 @@ export default function App() {
             {system ? (
               <button
                 type="button"
-                className="sidebar-sys-name"
-                title={`${system.name}（点击展开系统栏）`}
+                className={`sidebar-sys-name ${pendingSystemIds.has(system.id) ? 'has-pending' : ''}`}
+                title={`${system.name}${pendingSystemIds.has(system.id) ? ' · 有未上线脚本' : ''}（点击展开系统栏）`}
                 onClick={() => setSidebarOpen(true)}
               >
                 <span>{system.name}</span>
@@ -887,7 +896,10 @@ export default function App() {
         </ContextMenu>
       ) : null}
       {draggingSystem ? (
-        <div ref={systemReorder.ghostRef} className="sys-ghost rounded-xl px-3 py-2.5">
+        <div
+          ref={systemReorder.ghostRef}
+          className={`sys-ghost rounded-xl px-3 py-2.5 ${pendingSystemIds.has(draggingSystem.id) ? 'has-pending' : ''}`}
+        >
           <div className="truncate text-[13px] font-medium">{draggingSystem.name}</div>
           <div className="mt-0.5 truncate font-mono text-[11px] text-mute">
             {displayDbName(draggingSystem, state.users)}
