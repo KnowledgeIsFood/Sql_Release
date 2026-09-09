@@ -288,6 +288,11 @@ export const MANUAL: HelpChapter[] = [
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: '2026-09-09',
+    title: '系统列表提示未上线',
+    items: ['左侧系统若还有未上线脚本，会用棕色底和字色标出来，收起侧栏时名称同样变色。']
+  },
+  {
     date: '2026-08-28',
     title: '导出注释精简',
     items: ['上线导出的 SQL 文件头改为两行短注释，去掉分隔线和逐条脚本说明。']
