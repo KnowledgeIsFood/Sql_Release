@@ -9,6 +9,7 @@ import { SqlEditor } from './components/SqlEditor'
 import { Empty, LockIcon, Modal, Segmented, Toast, ChevronIcon, HistoryIcon, GearIcon } from './components/ui'
 import { errorMessage, formatShort, fromDateTimeInput, toDateTimeInput } from './lib/time'
 import { encodingLabel } from '@shared/encoding'
+import { applyGlassDocument, readGlassClear, readGlassOn, writeGlassClear, writeGlassOn } from './lib/glass'
 import { useHoldReorder } from './lib/holdReorder'
 import {
   buildScriptReleaseIndex,
@@ -57,6 +58,8 @@ export default function App() {
   const [scriptMenu, setScriptMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [form, setForm] = useState({ name: '', extra: '', dbName: '', remark: '' })
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== '0')
+  const [glassOn, setGlassOn] = useState(readGlassOn)
+  const [glassClear, setGlassClear] = useState(readGlassClear)
   const [listWidth, setListWidth] = useState(() => {
     const saved = Number(localStorage.getItem(LIST_WIDTH_KEY))
     return Number.isFinite(saved) && saved >= LIST_MIN ? Math.min(saved, LIST_MAX) : 300
@@ -103,6 +106,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(LIST_WIDTH_KEY, String(listWidth))
   }, [listWidth])
+
+  useEffect(() => {
+    applyGlassDocument(glassOn, glassClear)
+  }, [glassOn, glassClear])
 
   const scripts = useMemo(() => {
     return state.scripts
@@ -425,11 +432,22 @@ export default function App() {
   const reordering = systemReorder.press?.phase === 'drag' || scriptReorder.press?.phase === 'drag'
 
   return (
-    <div className={`flex h-full bg-paper text-ink ${splitting || reordering ? 'select-none' : ''} ${splitting ? 'cursor-col-resize' : ''} ${reordering ? 'cursor-grabbing' : ''}`}>
-      <aside className={`sidebar ${sidebarOpen ? 'is-open' : 'is-closed'}`}>
+    <div
+      className={`app-shell flex h-full flex-col text-ink ${glassOn ? 'is-glass' : 'bg-paper'} ${splitting || reordering ? 'select-none' : ''} ${splitting ? 'cursor-col-resize' : ''} ${reordering ? 'cursor-grabbing' : ''}`}
+    >
+      <div
+        className="app-titlebar"
+        onDoubleClick={() => {
+          if (typeof window.api?.toggleMaximizeWindow === 'function') void window.api.toggleMaximizeWindow()
+        }}
+      >
+        <span className="app-titlebar-name">SQL 上线簿</span>
+      </div>
+      <div className="app-body flex min-h-0 flex-1">
+        <aside className={`sidebar ${sidebarOpen ? 'is-open' : 'is-closed'}`}>
         {sidebarOpen ? (
           <div className="flex h-full w-[240px] flex-col">
-            <div className="px-5 pb-4 pt-6">
+            <div className="px-5 pb-4 pt-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="font-mono text-[11px] tracking-[0.18em] text-accent">SQL RELEASE</div>
@@ -548,7 +566,7 @@ export default function App() {
           />
         ) : (
           <>
-            <header className="flex items-center gap-3 border-b border-line px-5 py-3">
+            <header className="district-bar flex items-center gap-3 border-b border-line px-5 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap gap-1.5">
                   {districts.map((item) => (
@@ -583,17 +601,19 @@ export default function App() {
             </header>
 
             {districts.length === 0 ? (
-              <Empty
-                title="先建立区县"
-                hint="每个系统按区县分开管理。可以建「全市」或具体县区。"
-                action={
-                  <button className="btn-primary" onClick={() => openDialog('district')}>
-                    新建区县
-                  </button>
-                }
-              />
+              <div className="workspace flex min-h-0 flex-1">
+                <Empty
+                  title="先建立区县"
+                  hint="每个系统按区县分开管理。可以建「全市」或具体县区。"
+                  action={
+                    <button className="btn-primary" onClick={() => openDialog('district')}>
+                      新建区县
+                    </button>
+                  }
+                />
+              </div>
             ) : (
-              <section className="flex min-h-0 flex-1">
+              <section className="workspace flex min-h-0 flex-1">
                 <div className="flex shrink-0 flex-col border-r border-line" style={{ width: listWidth }}>
                   <div className="border-b border-line px-4 py-3">
                     <span className="text-[12px] text-mute">库名</span>
@@ -744,6 +764,7 @@ export default function App() {
           </>
         )}
       </main>
+      </div>
 
       <Modal open={Boolean(dialog)} title={dialogMeta.title} subtitle={dialogMeta.subtitle} onClose={() => setDialog(null)}>
         <div className="space-y-3">
@@ -835,6 +856,16 @@ export default function App() {
       <SettingsDialog
         open={settingsOpen}
         config={config}
+        glassOn={glassOn}
+        glassClear={glassClear}
+        onGlassOn={(on) => {
+          setGlassOn(on)
+          writeGlassOn(on)
+        }}
+        onGlassClear={(value) => {
+          setGlassClear(value)
+          writeGlassClear(value)
+        }}
         onClose={() => setSettingsOpen(false)}
         onChanged={afterDataDirChange}
         onToast={showToast}

@@ -76,7 +76,7 @@ export function HelpChangelog() {
     <div className="help-layout help-layout-single">
       <div className="help-body help-changelog">
         {CHANGELOG.map((entry) => (
-          <ChangelogSection key={entry.date} entry={entry} />
+          <ChangelogSection key={`${entry.date}-${entry.title}`} entry={entry} />
         ))}
       </div>
     </div>

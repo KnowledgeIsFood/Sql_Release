@@ -74,4 +74,10 @@ export interface DesktopApi {
   previewRelease: (payload: ReleaseParams) => Promise<unknown>
   executeRelease: (payload: ReleaseParams) => Promise<Release>
   deleteRelease: (id: string) => Promise<unknown>
+  setWindowChrome: (payload: { on: boolean; fill: number }) => Promise<void>
+  minimizeWindow: () => Promise<void>
+  toggleMaximizeWindow: () => Promise<void>
+  closeWindow: () => Promise<void>
+  isWindowMaximized: () => Promise<boolean>
+  onWindowState: (cb: (state: { maximized: boolean }) => void) => () => void
 }

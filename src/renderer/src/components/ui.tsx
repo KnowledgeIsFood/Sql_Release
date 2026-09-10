@@ -33,13 +33,13 @@ export function Modal({
       }
     }
     setEntered(false)
-    const timer = window.setTimeout(() => setShown(false), 240)
+    const timer = window.setTimeout(() => setShown(false), 480)
     return () => window.clearTimeout(timer)
   }, [open])
 
   if (!shown) return null
   return (
-    <div className={`modal-root ${entered ? 'is-open' : ''}`}>
+    <div className={`modal-root ${entered ? 'is-open' : ''} ${shown && !open ? 'is-closing' : ''}`}>
       <button className="modal-mask" onClick={onClose} aria-label="关闭" />
       <div
         className={`modal-panel relative max-h-[88vh] overflow-auto rounded-2xl bg-sheet p-6 shadow-card ${

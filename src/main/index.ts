@@ -2,6 +2,7 @@ import { existsSync } from 'fs'
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
 import { Store } from './store'
+import { applyWindowChrome, windowChromeOptions, wireWindowState } from './windowChrome'
 
 const isDev = !app.isPackaged
 
@@ -16,9 +17,9 @@ function createWindow(): void {
     minHeight: 680,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: '#f3efe6',
     title: 'SQL 上线簿',
     icon: existsSync(icon) ? icon : undefined,
+    ...windowChromeOptions(),
     webPreferences: {
       preload: existsSync(join(__dirname, '../preload/index.mjs'))
         ? join(__dirname, '../preload/index.mjs')
@@ -29,6 +30,7 @@ function createWindow(): void {
   })
 
   win.on('ready-to-show', () => win.show())
+  wireWindowState(win)
 
   if (isDev && process.env.ELECTRON_RENDERER_URL) {
     win.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -162,6 +164,27 @@ app.whenReady().then(() => {
         return store.executeRelease(payload as import('@shared/types').ReleaseParams)
       case 'deleteRelease':
         return store.deleteRelease(payload as string)
+      case 'setWindowChrome': {
+        const body = payload as { on?: boolean; fill?: number }
+        const win = BrowserWindow.fromWebContents(_event.sender)
+        if (win) applyWindowChrome(win, Boolean(body?.on), Number(body?.fill))
+        return
+      }
+      case 'minimizeWindow':
+        BrowserWindow.fromWebContents(_event.sender)?.minimize()
+        return
+      case 'toggleMaximizeWindow': {
+        const win = BrowserWindow.fromWebContents(_event.sender)
+        if (!win) return
+        if (win.isMaximized()) win.unmaximize()
+        else win.maximize()
+        return
+      }
+      case 'closeWindow':
+        BrowserWindow.fromWebContents(_event.sender)?.close()
+        return
+      case 'isWindowMaximized':
+        return BrowserWindow.fromWebContents(_event.sender)?.isMaximized() ?? false
       default:
         throw new Error(`未知操作：${action}`)
     }

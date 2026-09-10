@@ -37,7 +37,17 @@ const api: DesktopApi = {
   deleteInitVersion: (id) => invoke('deleteInitVersion', id),
   previewRelease: (payload) => invoke('previewRelease', payload),
   executeRelease: (payload) => invoke('executeRelease', payload),
-  deleteRelease: (id) => invoke('deleteRelease', id)
+  deleteRelease: (id) => invoke('deleteRelease', id),
+  setWindowChrome: (payload) => invoke('setWindowChrome', payload),
+  minimizeWindow: () => invoke('minimizeWindow'),
+  toggleMaximizeWindow: () => invoke('toggleMaximizeWindow'),
+  closeWindow: () => invoke('closeWindow'),
+  isWindowMaximized: () => invoke('isWindowMaximized'),
+  onWindowState: (cb) => {
+    const listener = (_event: unknown, state: { maximized: boolean }) => cb(state)
+    ipcRenderer.on('window-state', listener)
+    return () => ipcRenderer.removeListener('window-state', listener)
+  }
 }
 
 contextBridge.exposeInMainWorld('api', api)

@@ -243,7 +243,7 @@ export function HistoryDrawer({
       }
     }
     setEntered(false)
-    const timer = window.setTimeout(() => setShown(false), 320)
+    const timer = window.setTimeout(() => setShown(false), 560)
     return () => window.clearTimeout(timer)
   }, [open])
 
@@ -262,17 +262,17 @@ export function HistoryDrawer({
   }
 
   return (
-    <div className={`drawer-root ${entered ? 'is-open' : ''}`}>
+    <div className={`drawer-root ${entered ? 'is-open' : ''} ${shown && !open ? 'is-closing' : ''}`}>
       <button className="drawer-mask" onClick={onClose} aria-label="关闭" />
       <aside className="drawer-panel flex h-full w-[min(1280px,96vw)] flex-col border-l border-line bg-sheet shadow-card">
-        <div className="flex items-start justify-between px-6 pb-3 pt-5">
-          <div>
+        <div className="flex items-start justify-between gap-4 px-6 pb-3 pt-4">
+          <div className="min-w-0">
             <h2 className="font-serif text-[22px]">上线履历</h2>
             <p className="mt-1 text-[12px] text-mute">
               点选批次后，本次导出的区县格子会加深高亮，并标出上线日期。绿色浅底表示此前已在其他批次上过。
             </p>
           </div>
-          <button className="btn-ghost" onClick={onClose}>
+          <button className="btn-ghost shrink-0" onClick={onClose}>
             关闭
           </button>
         </div>
